@@ -30,6 +30,12 @@ Each release is tagged `v<version>` in git and published to npm.
 - Reopening a phone-started session under its Claude ID no longer starts a second process.
 
 ### Security
+- Local mode (`--local`) now requires the pairing code. Before, anyone on the same network could connect and run commands. Phones paired locally with 1.x must pair again.
+- Commands are accepted only when encrypted.
+- Five wrong pairing codes disable the code.
+- A relay can no longer reset a phone's saved key, except while you are pairing.
+- Malformed messages no longer crash the CLI.
+- Updated dependencies with known vulnerabilities.
 - Shell auto-approve patterns no longer match chained commands such as `npm test && rm -rf ~`.
 - Tools in sessions nobody took over are no longer approved automatically.
 
