@@ -13,6 +13,7 @@ export interface DiffHunk {
 
 export interface TranscriptEntry {
   id: string;
+  messageId?: string;
   parentId?: string;
   type: 'user' | 'assistant' | 'system' | 'tool_use' | 'tool_result';
   timestamp: string;
@@ -434,6 +435,7 @@ class TranscriptStreamer extends EventEmitter {
       if (toolName) {
         return {
           id: jsonLine.uuid || `line-${lineNumber}`,
+          messageId: jsonLine.message?.id,
           parentId: jsonLine.parentUuid,
           type: 'tool_use',
           timestamp: jsonLine.timestamp || new Date().toISOString(),
@@ -451,6 +453,7 @@ class TranscriptStreamer extends EventEmitter {
       if (text) {
         return {
           id: jsonLine.uuid || `line-${lineNumber}`,
+          messageId: jsonLine.message?.id,
           parentId: jsonLine.parentUuid,
           type: 'assistant',
           timestamp: jsonLine.timestamp || new Date().toISOString(),

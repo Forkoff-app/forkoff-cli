@@ -16,6 +16,8 @@ export class Phone {
   private socket: Socket | null = null;
   private waiters: Waiter[] = [];
 
+  private token: string | undefined;
+
   private constructor(readonly id: string, private url: string, private cliId: string, private crypto: E2EEManager) {}
 
   static async create(id: string, url: string, cliId: string): Promise<Phone> {
@@ -24,31 +26,49 @@ export class Phone {
     return new Phone(id, url, cliId, crypto);
   }
 
-  async connect(): Promise<void> {
-    const socket = io(this.url, { auth: { clientType: 'mobile', mobileDeviceId: this.id }, transports: ['websocket'], forceNew: true });
+  async connect(options: { secured?: boolean } = {}): Promise<void> {
+    const socket = io(this.url, {
+      auth: { clientType: 'mobile', mobileDeviceId: this.id, relayToken: this.token },
+      transports: ['websocket'],
+      forceNew: true,
+    });
     this.socket = socket;
     const secured = new Promise<void>((resolve) => {
       socket.on('encrypted_key_exchange_init', (init) => {
         socket.emit('encrypted_key_exchange_ack', this.crypto.handleKeyExchangeInit(init));
+        this.record({ event: 'secured', data: init.senderDeviceId });
         resolve();
       });
     });
     socket.on('encrypted_message', (message) => {
       const { _event, _data } = JSON.parse(this.crypto.decryptMessage(message, message.senderDeviceId));
-      this.record({ event: _event, data: _data });
+      this.record({ event: _event, data: { ..._data, from: message.senderDeviceId } });
     });
     socket.onAny((event, data) => {
       if (!event.startsWith('encrypted_')) this.record({ event: `plaintext:${event}`, data });
     });
-    await secured;
+    if (options.secured === false) await new Promise((resolve) => socket.once('connect', () => resolve(undefined)));
+    else await secured;
+  }
+
+  async pair(pairingCode: string): Promise<void> {
+    const acknowledged = new Promise<any>((resolve) => this.socket!.once('pair_device_ack', resolve));
+    this.socket!.emit('pair_device', { pairingCode, mobileDeviceId: this.id });
+    const { deviceId, mobileRelayToken } = await acknowledged;
+    this.token = mobileRelayToken;
+    await this.waitFor('secured', (id) => id === deviceId);
+  }
+
+  registerPush(token: string): void {
+    this.socket!.emit('register_push_token', { token, platform: 'ios' });
   }
 
   disconnect(): void {
     this.socket?.disconnect();
   }
 
-  send(event: string, data: Record<string, unknown>): void {
-    this.socket!.emit('encrypted_message', this.crypto.encryptMessage(JSON.stringify({ _event: event, _data: data }), this.cliId, 'phone'));
+  send(event: string, data: Record<string, unknown>, to = this.cliId): void {
+    this.socket!.emit('encrypted_message', this.crypto.encryptMessage(JSON.stringify({ _event: event, _data: data }), to, 'phone'));
   }
 
   waitFor(event: string, matches: (data: any) => boolean = () => true, options: { from?: number; timeout?: number } = {}): Promise<any> {

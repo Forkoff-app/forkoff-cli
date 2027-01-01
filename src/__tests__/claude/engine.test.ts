@@ -68,20 +68,70 @@ describe('ClaudeManager', () => {
     manager = new ClaudeManager();
     open('mode');
     await ask('mode', 'Remember the number 8. Reply with exactly: ok');
+    const ended = jest.fn();
+    manager.on('session_ended', ended);
     open('mode', true);
     expect(await ask('mode', 'What number did I ask you to remember?')).toBe('8');
     expect(await ask('mode', 'Use the Write tool to create mode.txt containing yes.')).toBe('done');
+    expect(ended).not.toHaveBeenCalled();
   });
 
-  it('answers messages sent during a turn in order', async () => {
+  it('can interrupt a turn made of messages sent while Claude was working', async () => {
     manager = new ClaudeManager();
-    open('queue');
-    const replies: string[] = [];
-    manager.on('claude_message', (data) => { if (!data.message.partial) replies.push(data.message.content.trim()); });
+    const session = open('queue');
     await manager.send('queue', 'Reply with exactly: first');
-    await manager.send('queue', 'Reply with exactly: second');
-    while (replies.length < 2) await nextEvent(manager, 'turn_finished', 'queue');
-    expect(replies).toEqual(['first', 'second']);
+    await manager.send('queue', 'Write an essay about rivers.');
+    await manager.send('queue', 'Make the essay long.');
+    await nextEvent(manager, 'turn_finished', 'queue');
+    const essay = new Promise((resolve) => manager.on('claude_message', (data) => { if (/river/.test(data.message.content)) resolve(data); }));
+    await essay;
+    expect(session.busy).toBe(true);
+    const finished = nextEvent(manager, 'turn_finished', 'queue');
+    await manager.interrupt('queue');
+    expect((await finished).subtype).toBe('error_during_execution');
+    expect(session.busy).toBe(false);
+  });
+
+  it('completes the live text of an interrupted reply', async () => {
+    manager = new ClaudeManager();
+    open('cut');
+    const partial = new Promise((resolve) => manager.once('claude_message', resolve));
+    await manager.send('cut', 'Write an essay about rivers.');
+    await partial;
+    const final = nextEvent(manager, 'claude_message', 'cut');
+    await manager.interrupt('cut');
+    expect((await final).message).toMatchObject({ partial: false, content: expect.stringContaining('river') });
+  });
+
+  it('stops a process that ignores everything', async () => {
+    manager = new ClaudeManager();
+    const session = open('stuck');
+    await manager.send('stuck', 'get stuck');
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const started = Date.now();
+    await manager.stopAll();
+    expect(Date.now() - started).toBeLessThan(6_000);
+    expect(session.running).toBe(false);
+    expect(await ask('stuck', 'Reply with exactly: back')).toBe('back');
+  }, 15_000);
+
+  it('keeps one process when a session is reopened under its Claude ID', async () => {
+    manager = new ClaudeManager();
+    const session = open('phone-made');
+    await ask('phone-made', 'Remember the number 5. Reply with exactly: ok');
+    const claudeId = session.claudeSessionId!;
+    expect(open(claudeId)).toBe(session);
+    expect(await ask(claudeId, 'What number did I ask you to remember?')).toBe('5');
+    expect(open('phone-made')).toBe(session);
+  });
+
+  it('starts fresh when the first turn died before Claude saved it', async () => {
+    manager = new ClaudeManager();
+    open('early');
+    const ended = nextEvent(manager, 'session_ended', 'early');
+    await manager.send('early', 'die before saving');
+    await ended;
+    expect(await ask('early', 'Reply with exactly: fresh')).toBe('fresh');
   });
 
   it('rejects directories outside the home folder', () => {

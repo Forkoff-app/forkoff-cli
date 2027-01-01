@@ -8,23 +8,25 @@ import { installClaude, LIVE, liveTranscripts } from './claude-shim';
 const ROOT = path.resolve(__dirname, '../../..');
 
 export class CliUnderTest {
-  readonly deviceId = `e2e-cli-${process.pid}-${Date.now()}`;
+  readonly deviceId = `e2e-cli-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   readonly home = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'forkoff-e2e-'));
   readonly project = path.join(this.home, 'project');
   url = '';
   output = '';
   private proc: ChildProcess | null = null;
 
-  async start(extraEnv: NodeJS.ProcessEnv = {}): Promise<void> {
+  async start(extraEnv: NodeJS.ProcessEnv = {}, relayUrl?: string): Promise<void> {
     const port = await freePort();
-    this.url = `http://127.0.0.1:${port}`;
+    this.url = relayUrl ?? `http://127.0.0.1:${port}`;
     const appData = path.join(this.home, 'AppData');
     const configDir = process.platform === 'win32' ? path.join(appData, 'forkoff-cli') : path.join(this.home, '.config', 'forkoff-cli');
     fs.mkdirSync(configDir, { recursive: true });
     fs.mkdirSync(this.project, { recursive: true });
     fs.mkdirSync(path.join(this.home, '.claude'), { recursive: true });
     fs.writeFileSync(path.join(configDir, 'config.json'), JSON.stringify({
-      deviceId: this.deviceId, pairedAt: new Date().toISOString(), relayMode: 'local', relayPort: port, startupEnabled: false,
+      deviceId: this.deviceId,
+      startupEnabled: false,
+      ...(relayUrl ? { relayMode: 'cloud', wsUrl: relayUrl } : { relayMode: 'local', relayPort: port, pairedAt: new Date().toISOString() }),
     }));
 
     const bin = installClaude(path.join(this.home, 'bin'));
@@ -33,7 +35,7 @@ export class CliUnderTest {
     this.proc = spawn(process.execPath, [
       '-r', 'ts-node/register/transpile-only',
       '-r', path.join(__dirname, 'keytar-stub.js'),
-      path.join(ROOT, 'src', 'index.ts'), 'connect', '--local',
+      path.join(ROOT, 'src', 'index.ts'), ...(relayUrl ? ['pair'] : ['connect', '--local']),
     ], {
       cwd: ROOT,
       env: { ...inherited, HOME: this.home, USERPROFILE: this.home, APPDATA: appData, [pathKey]: bin + path.delimiter + inherited[pathKey], ...extraEnv },
@@ -41,7 +43,16 @@ export class CliUnderTest {
     });
     this.proc.stdout!.on('data', (data) => { this.output += data; });
     this.proc.stderr!.on('data', (data) => { this.output += data; });
-    await this.until(() => this.output.includes('Device is now online'), 'the CLI to come online');
+    if (relayUrl) await this.until(() => this.output.includes('Waiting for mobile app'), 'a pairing code');
+    else await this.online();
+  }
+
+  get pairingCode(): string {
+    return this.output.match(/forkoff:\/\/pair\/([A-Z0-9]+)|^\s{2,}([A-F0-9]{8})\s{2}$/m)?.slice(1).find(Boolean) ?? '';
+  }
+
+  online(): Promise<void> {
+    return this.until(() => this.output.includes('Device is now online'), 'the CLI to come online');
   }
 
   runs(): Array<{ pid: number; args: string[]; env: string[] }> {

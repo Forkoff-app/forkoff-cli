@@ -6,7 +6,6 @@ export interface PermissionRule {
 
 const MAX_PATTERN_LENGTH = 200;
 const SHELL_CONTROL = /[;&|<>`\r\n]|\$\(/;
-const SHELL_TOOLS = new Set(['Bash', 'PowerShell']);
 
 const DEFAULT_RULES: PermissionRule[] = [
   'Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch',
@@ -14,19 +13,26 @@ const DEFAULT_RULES: PermissionRule[] = [
   'Skill', 'EnterPlanMode', 'ExitPlanMode',
 ].map((tool) => ({ tool, action: 'allow' }));
 
+function isValidRule(rule: any): rule is PermissionRule {
+  return typeof rule?.tool === 'string'
+    && (rule.action === 'allow' || rule.action === 'ask')
+    && (rule.patterns === undefined || (Array.isArray(rule.patterns) && rule.patterns.every((pattern: unknown) => typeof pattern === 'string')));
+}
+
 export class PermissionRules {
   private rules = DEFAULT_RULES;
 
   update(rules: unknown): void {
     if (!Array.isArray(rules)) return;
-    this.rules = rules.filter((rule) => typeof rule?.tool === 'string' && (rule.action === 'allow' || rule.action === 'ask'));
+    this.rules = rules.filter(isValidRule);
   }
 
   allows(toolName: string, toolInput: Record<string, unknown>): boolean {
     if (toolName === 'AskUserQuestion') return false;
     const rule = this.rules.find((candidate) => candidate.tool === toolName);
     if (rule?.action !== 'allow') return false;
-    if (!SHELL_TOOLS.has(toolName) || !rule.patterns?.length) return true;
+    if (!rule.patterns?.length) return true;
+    if (toolName !== 'Bash') return false;
     const command = String(toolInput.command ?? '');
     return !SHELL_CONTROL.test(command) && rule.patterns.some((pattern) => matchesGlob(command, pattern));
   }

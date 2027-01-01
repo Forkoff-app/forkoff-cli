@@ -3,12 +3,14 @@ import { ChildProcess } from 'child_process';
 import { randomUUID } from 'crypto';
 import spawn from 'cross-spawn';
 import { claudeEnv } from './environment';
+import { killTree } from './kill-tree';
 import { PermissionRules } from './permission-rules';
 import { ClaudeProtocol, PermissionAsk, UserContent } from './protocol';
 import { summarizeTool, taskProgress } from './tool-events';
 
 const PARTIAL_INTERVAL_MS = 100;
 const STOP_GRACE_MS = 3_000;
+const STOP_DEADLINE_MS = 5_000;
 
 export interface SessionOptions {
   id: string;
@@ -20,7 +22,7 @@ export interface SessionOptions {
 export interface PermissionPrompt {
   promptId: string;
   terminalSessionId: string;
-  sessionKey?: string;
+  sessionKey: string;
   toolName: string;
   toolInput: Record<string, unknown>;
   toolUseId: string;
@@ -33,8 +35,17 @@ export interface PermissionAnswer {
   answers?: Record<string, string>;
 }
 
+interface LiveMessage {
+  id: string;
+  text: string;
+  thinking: string;
+  thinkingId: string;
+  sentAt: number;
+}
+
 export class ClaudeSession extends EventEmitter {
-  readonly id: string;
+  id: string;
+  readonly aliases = new Set<string>();
   readonly directory: string;
   claudeSessionId?: string;
   unrestricted: boolean;
@@ -43,8 +54,10 @@ export class ClaudeSession extends EventEmitter {
 
   private proc: ChildProcess | null = null;
   private protocol: ClaudeProtocol | null = null;
-  private asks = new Map<string, { ask: PermissionAsk; prompt: PermissionPrompt }>();
-  private live: { id: string; text: string; sentAt: number } | null = null;
+  private asks = new Map<string, { ask: PermissionAsk; askedAt: string }>();
+  private live: LiveMessage | null = null;
+  private resumable: boolean;
+  private quiet = false;
   private closing: Promise<void> | null = null;
 
   constructor(options: SessionOptions, private rules: PermissionRules) {
@@ -53,6 +66,7 @@ export class ClaudeSession extends EventEmitter {
     this.directory = options.directory;
     this.claudeSessionId = options.claudeSessionId;
     this.unrestricted = options.unrestricted;
+    this.resumable = !!options.claudeSessionId;
   }
 
   get running(): boolean {
@@ -60,7 +74,24 @@ export class ClaudeSession extends EventEmitter {
   }
 
   get prompts(): PermissionPrompt[] {
-    return [...this.asks.values()].map(({ prompt }) => prompt);
+    return [...this.asks].map(([promptId, { ask, askedAt }]) => ({
+      promptId,
+      terminalSessionId: this.id,
+      sessionKey: this.id,
+      toolName: ask.toolName,
+      toolInput: ask.toolInput,
+      toolUseId: ask.toolUseId,
+      timestamp: askedAt,
+    }));
+  }
+
+  isKnownAs(key: string): boolean {
+    return this.id === key || this.claudeSessionId === key || this.aliases.has(key);
+  }
+
+  rename(id: string): void {
+    this.aliases.add(this.id);
+    this.id = id;
   }
 
   start(): void {
@@ -73,13 +104,14 @@ export class ClaudeSession extends EventEmitter {
       '--include-partial-messages',
       '--permission-prompt-tool', 'stdio',
     ];
-    if (this.claudeSessionId) args.push('--resume', this.claudeSessionId);
+    if (this.claudeSessionId && this.resumable) args.push('--resume', this.claudeSessionId);
     if (this.unrestricted) args.push('--dangerously-skip-permissions');
 
     const proc = spawn('claude', args, { cwd: this.directory, env: claudeEnv(), stdio: 'pipe', windowsHide: true });
     const protocol = new ClaudeProtocol(proc);
     this.proc = proc;
     this.protocol = protocol;
+    this.quiet = false;
 
     let errorOutput = '';
     proc.stderr!.on('data', (data: Buffer) => { errorOutput = (errorOutput + data).slice(-2_000); });
@@ -95,12 +127,13 @@ export class ClaudeSession extends EventEmitter {
     await this.closing;
     this.start();
     this.touch();
-    this.busy = this.protocol!.sendUser(content);
-    return this.busy;
+    const sent = this.protocol!.sendUser(content);
+    this.busy ||= sent;
+    return sent;
   }
 
   async interrupt(): Promise<void> {
-    if (this.busy) await this.protocol?.request('interrupt');
+    await this.protocol?.request('interrupt');
   }
 
   respond(promptId: string, answer: PermissionAnswer): boolean {
@@ -114,13 +147,21 @@ export class ClaudeSession extends EventEmitter {
       : { behavior: 'deny', message: answer.reason || 'Denied from the ForkOff app' });
   }
 
-  stop(): Promise<void> {
+  stop(options: { quiet?: boolean } = {}): Promise<void> {
     const proc = this.proc;
     if (!proc) return Promise.resolve();
+    this.quiet ||= !!options.quiet;
     this.closing ??= new Promise<void>((resolve) => {
-      const force = setTimeout(() => proc.kill(), STOP_GRACE_MS);
-      proc.once('close', () => { clearTimeout(force); this.closing = null; resolve(); });
-      this.interrupt().catch(() => undefined).finally(() => proc.stdin!.end());
+      const force = setTimeout(() => killTree(proc), STOP_GRACE_MS);
+      const deadline = setTimeout(() => this.finish(proc, 1, ''), STOP_DEADLINE_MS);
+      this.once('closed', () => {
+        clearTimeout(force);
+        clearTimeout(deadline);
+        this.closing = null;
+        resolve();
+      });
+      this.interrupt().catch(() => undefined);
+      proc.stdin!.end();
     });
     return this.closing;
   }
@@ -130,22 +171,26 @@ export class ClaudeSession extends EventEmitter {
   }
 
   private publish(event: string, payload: Record<string, unknown>): void {
-    this.emit('event', event, { terminalSessionId: this.id, sessionKey: this.claudeSessionId ?? this.id, ...payload });
+    this.emit('event', event, { terminalSessionId: this.id, sessionKey: this.id, claudeSessionId: this.claudeSessionId, ...payload });
   }
 
   private finish(proc: ChildProcess, exitCode: number, errorOutput: string): void {
     if (this.proc !== proc) return;
-    const interruptedTurn = this.busy;
+    const interruptedTurn = this.busy && !this.closing;
+    this.flushLive();
+    this.withdraw([...this.asks.keys()]);
     this.proc = null;
     this.protocol = null;
     this.busy = false;
-    this.live = null;
-    this.asks.clear();
-    this.publish('session_ended', {
-      directory: this.directory,
-      exitCode,
-      error: interruptedTurn ? errorOutput.trim() || `Claude exited with code ${exitCode}` : undefined,
-    });
+    if (/No conversation found/i.test(errorOutput)) this.resumable = false;
+    if (!this.quiet) {
+      this.publish('session_ended', {
+        directory: this.directory,
+        exitCode,
+        error: interruptedTurn ? errorOutput.trim() || `Claude exited with code ${exitCode}` : undefined,
+      });
+    }
+    this.emit('closed');
   }
 
   private handleAsk(ask: PermissionAsk): void {
@@ -153,23 +198,18 @@ export class ClaudeSession extends EventEmitter {
       this.protocol?.answer(ask.requestId, { behavior: 'allow', updatedInput: ask.toolInput });
       return;
     }
-    const prompt: PermissionPrompt = {
-      promptId: randomUUID(),
-      terminalSessionId: this.id,
-      sessionKey: this.claudeSessionId ?? this.id,
-      toolName: ask.toolName,
-      toolInput: ask.toolInput,
-      toolUseId: ask.toolUseId,
-      timestamp: new Date().toISOString(),
-    };
-    this.asks.set(prompt.promptId, { ask, prompt });
-    this.emit('event', 'permission_prompt', prompt);
+    const promptId = randomUUID();
+    this.asks.set(promptId, { ask, askedAt: new Date().toISOString() });
+    this.emit('event', 'permission_prompt', this.prompts.find((prompt) => prompt.promptId === promptId));
   }
 
   private cancelAsk(requestId: string): void {
-    for (const [promptId, { ask }] of this.asks) {
-      if (ask.requestId === requestId) this.asks.delete(promptId);
-    }
+    this.withdraw([...this.asks].filter(([, { ask }]) => ask.requestId === requestId).map(([promptId]) => promptId));
+  }
+
+  private withdraw(promptIds: string[]): void {
+    promptIds.forEach((promptId) => this.asks.delete(promptId));
+    if (promptIds.length) this.publish('permission_resolved', { promptIds });
   }
 
   private handle(message: any): void {
@@ -178,6 +218,8 @@ export class ClaudeSession extends EventEmitter {
       this.claudeSessionId = message.session_id;
       this.publish('session_id_captured', { sessionId: message.session_id, directory: this.directory });
     }
+    if (message.type === 'assistant' || message.type === 'result') this.resumable = true;
+    if (message.type === 'system' && message.subtype === 'init') this.busy = true;
     if (message.type === 'stream_event' && !message.parent_tool_use_id) this.handleStream(message.event);
     else if (message.type === 'assistant') this.handleAssistant(message);
     else if (message.type === 'result') this.handleResult(message);
@@ -185,29 +227,56 @@ export class ClaudeSession extends EventEmitter {
 
   private handleStream(event: any): void {
     if (event.type === 'message_start') {
-      this.live = { id: event.message.id, text: '', sentAt: 0 };
+      this.busy = true;
+      this.flushLive();
+      this.live = { id: event.message.id, text: '', thinking: '', thinkingId: '', sentAt: 0 };
       return;
     }
-    if (!this.live) return;
-    const thinkingId = `${this.live.id}-${event.index}`;
-    if (event.delta?.type === 'thinking_delta' && event.delta.thinking) {
-      this.publish('thinking_content', { thinkingId, content: event.delta.thinking, partial: true });
+    const live = this.live;
+    if (!live) return;
+    if (event.delta?.type === 'thinking_delta') {
+      live.thinkingId = `${live.id}-${event.index}`;
+      live.thinking += event.delta.thinking ?? '';
     } else if (event.delta?.type === 'text_delta') {
-      this.live.text += event.delta.text;
-      if (Date.now() - this.live.sentAt >= PARTIAL_INTERVAL_MS) this.publishText(true);
+      live.text += event.delta.text;
     } else if (event.type === 'content_block_stop') {
-      this.publish('thinking_content', { thinkingId, content: '', partial: false });
+      this.finishThinking(live);
+      return;
     } else if (event.type === 'message_stop') {
-      if (this.live.text) this.publishText(false);
-      this.live = null;
+      this.flushLive();
+      return;
+    } else {
+      return;
     }
+    if (Date.now() - live.sentAt < PARTIAL_INTERVAL_MS) return;
+    live.sentAt = Date.now();
+    this.publishThinking(live, true);
+    if (live.text) this.publishText(live, true);
   }
 
-  private publishText(partial: boolean): void {
-    this.live!.sentAt = Date.now();
-    this.publish('claude_message', {
-      message: { id: `live-${this.live!.id}`, type: 'assistant', content: this.live!.text, partial },
-    });
+  private publishThinking(live: LiveMessage, partial: boolean): void {
+    if (!live.thinking) return;
+    this.publish('thinking_content', { thinkingId: live.thinkingId, content: live.thinking, partial });
+    live.thinking = '';
+  }
+
+  private finishThinking(live: LiveMessage): void {
+    if (!live.thinkingId) return;
+    this.publishThinking(live, true);
+    this.publish('thinking_content', { thinkingId: live.thinkingId, content: '', partial: false });
+    live.thinkingId = '';
+  }
+
+  private publishText(live: LiveMessage, partial: boolean): void {
+    this.publish('claude_message', { message: { id: live.id, type: 'assistant', content: live.text, partial } });
+  }
+
+  private flushLive(): void {
+    const live = this.live;
+    this.live = null;
+    if (!live) return;
+    this.finishThinking(live);
+    if (live.text) this.publishText(live, false);
   }
 
   private handleAssistant(message: any): void {
@@ -221,6 +290,7 @@ export class ClaudeSession extends EventEmitter {
 
   private handleResult(message: any): void {
     this.busy = false;
+    this.flushLive();
     this.publish('token_usage', {
       usage: { inputTokens: message.usage?.input_tokens ?? 0, outputTokens: message.usage?.output_tokens ?? 0 },
     });

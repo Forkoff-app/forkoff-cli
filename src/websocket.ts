@@ -164,6 +164,7 @@ const ENFORCED_SENSITIVE_EVENTS = new Set([
   // Claude reasoning
   'thinking_content',
   'claude_message',
+  'permission_resolved',
   // Approval context (contains code details)
   'claude_approval_request',
   'approval_request',
@@ -803,10 +804,23 @@ export class WebSocketClient extends EventEmitter {
     this.emitSensitive('tool_activity', data, this.e2eePeerDeviceId ?? undefined);
   }
 
+  sendPermissionResolved(data: { promptIds: string[] }): void {
+    this.emitSensitive('permission_resolved', data, this.e2eePeerDeviceId ?? undefined);
+  }
+
+  sendAttention(): void {
+    if (this.isCloudRelay) this.server?.emitToMobile('attention', {});
+  }
+
+  private isSecured(): boolean {
+    return !!this.e2eePeerDeviceId && this.isE2EEActive(this.e2eePeerDeviceId);
+  }
+
   sendClaudeMessage(data: {
     sessionKey: string;
     message: { id: string; type: 'assistant'; content: string; partial: boolean };
   }): void {
+    if (data.message.partial && !this.isSecured()) return;
     this.emitSensitive('claude_message', data, this.e2eePeerDeviceId ?? undefined);
   }
 
@@ -830,6 +844,7 @@ export class WebSocketClient extends EventEmitter {
     content: string;
     partial: boolean;
   }): void {
+    if (data.partial && !this.isSecured()) return;
     this.emitSensitive('thinking_content', data, this.e2eePeerDeviceId ?? undefined);
   }
 

@@ -2,9 +2,9 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-const isForkoffHook = (entry: any): boolean =>
-  (entry?.hooks ?? []).some((hook: any) =>
-    hook === 'forkoff-hook' || /forkoff.*hook/i.test(hook?.command ?? ''));
+const LEGACY_COMMAND = /^node "[^"]*[\\/]dist[\\/]tools[\\/]permission-hook\.js"$/;
+
+const isLegacyHook = (hook: any): boolean => hook === 'forkoff-hook' || LEGACY_COMMAND.test(hook?.command ?? '');
 
 export function removeLegacyHooks(settingsPath = path.join(os.homedir(), '.claude', 'settings.json')): boolean {
   let settings: any;
@@ -18,9 +18,12 @@ export function removeLegacyHooks(settingsPath = path.join(os.homedir(), '.claud
   let removed = false;
   for (const event of Object.keys(settings.hooks)) {
     if (!Array.isArray(settings.hooks[event])) continue;
-    const kept = settings.hooks[event].filter((entry: any) => !isForkoffHook(entry));
-    if (kept.length === settings.hooks[event].length) continue;
+    const entries: any[] = settings.hooks[event];
+    if (!entries.some((entry) => entry?.hooks?.some?.(isLegacyHook))) continue;
     removed = true;
+    const kept = entries
+      .map((entry) => (Array.isArray(entry?.hooks) ? { ...entry, hooks: entry.hooks.filter((hook: any) => !isLegacyHook(hook)) } : entry))
+      .filter((entry) => !Array.isArray(entry?.hooks) || entry.hooks.length);
     if (kept.length) settings.hooks[event] = kept;
     else delete settings.hooks[event];
   }

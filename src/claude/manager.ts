@@ -23,14 +23,16 @@ export class ClaudeManager extends EventEmitter {
 
   open(options: SessionOptions): ClaudeSession {
     const directory = resolveDirectory(options.directory);
-    let session = this.sessions.get(options.id);
+    let session = this.find(options.id);
     if (session && session.directory === directory) {
+      if (session.id !== options.id) this.rename(session, options.id);
       if (session.unrestricted !== options.unrestricted) {
-        void session.stop();
+        void session.stop({ quiet: true });
         session.unrestricted = options.unrestricted;
       }
     } else {
-      session?.stop();
+      if (session) this.forget(session);
+      void session?.stop({ quiet: true });
       removeLegacyHooks(path.join(directory, '.claude', 'settings.local.json'));
       session = new ClaudeSession({ ...options, directory }, this.rules);
       session.on('event', (name: string, payload: unknown) => this.emit(name, payload));
@@ -42,7 +44,7 @@ export class ClaudeManager extends EventEmitter {
   }
 
   async send(id: string, content: UserContent): Promise<boolean> {
-    const session = this.sessions.get(id);
+    const session = this.find(id);
     if (!session) return false;
     if (!session.running) this.makeRoom();
     this.sweeper ??= setInterval(() => this.sweep(), Math.min(SWEEP_MS, this.idleMs)).unref();
@@ -54,11 +56,12 @@ export class ClaudeManager extends EventEmitter {
   }
 
   has(id: string): boolean {
-    return this.sessions.has(id);
+    return !!this.find(id);
   }
 
   isControlled(id: string): boolean {
-    return this.controlled.has(id);
+    const session = this.find(id);
+    return !!session && this.controlled.has(session.id);
   }
 
   release(key: string): void {
@@ -74,10 +77,10 @@ export class ClaudeManager extends EventEmitter {
     this.rules.update(rules);
   }
 
-  pendingPrompts(): Array<{ id: string; sessionKey: string; prompts: PermissionPrompt[] }> {
+  pendingPrompts(): Array<{ id: string; prompts: PermissionPrompt[] }> {
     return [...this.sessions.values()]
       .filter((session) => session.prompts.length)
-      .map((session) => ({ id: session.id, sessionKey: session.claudeSessionId ?? session.id, prompts: session.prompts }));
+      .map((session) => ({ id: session.id, prompts: session.prompts }));
   }
 
   async stopAll(): Promise<void> {
@@ -87,7 +90,18 @@ export class ClaudeManager extends EventEmitter {
   }
 
   private find(key: string): ClaudeSession | undefined {
-    return this.sessions.get(key) ?? [...this.sessions.values()].find((session) => session.claudeSessionId === key);
+    return this.sessions.get(key) ?? [...this.sessions.values()].find((session) => session.isKnownAs(key));
+  }
+
+  private rename(session: ClaudeSession, id: string): void {
+    this.forget(session);
+    session.rename(id);
+    this.sessions.set(id, session);
+  }
+
+  private forget(session: ClaudeSession): void {
+    this.sessions.delete(session.id);
+    this.controlled.delete(session.id);
   }
 
   private idleSessions(): ClaudeSession[] {
@@ -110,11 +124,9 @@ export class ClaudeManager extends EventEmitter {
   }
 
   private forgetOldest(): void {
-    for (const [id, session] of this.sessions) {
+    for (const session of this.sessions.values()) {
       if (this.sessions.size <= MAX_KNOWN) return;
-      if (session.running) continue;
-      this.sessions.delete(id);
-      this.controlled.delete(id);
+      if (!session.running) this.forget(session);
     }
   }
 }

@@ -21,12 +21,18 @@ const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const approvals = new Map();
 const queue = [];
 let interrupted = false;
+let stuck = false;
 let working = false;
 let nextRequest = 0;
 
-const record = (role, content) => fs.appendFileSync(transcript, JSON.stringify({
-  type: role, uuid: randomUUID(), sessionId, cwd: process.cwd(), timestamp: new Date().toISOString(), message: { role, content },
+const record = (role, content, id) => fs.appendFileSync(transcript, JSON.stringify({
+  type: role, uuid: randomUUID(), sessionId, cwd: process.cwd(), timestamp: new Date().toISOString(), message: { id, role, content },
 }) + '\n');
+
+if (resumeIndex >= 0 && !fs.existsSync(transcript)) {
+  process.stderr.write(`No conversation found with session ID: ${sessionId}\n`);
+  process.exit(1);
+}
 
 const history = () => fs.existsSync(transcript) ? fs.readFileSync(transcript, 'utf8') : '';
 
@@ -53,15 +59,21 @@ async function speak(text, delay = 15) {
   stream({ type: 'content_block_stop', index: 0 });
   stream({ type: 'message_stop' });
   emit({ type: 'assistant', message: { id, content: [{ type: 'text', text: spoken }] } });
-  record('assistant', [{ type: 'text', text: spoken }]);
+  record('assistant', [{ type: 'text', text: spoken }], id);
 }
 
 async function respondTo(prompt) {
+  if (/die before saving/.test(prompt)) process.exit(3);
   record('user', prompt);
   let match;
   if (/crash now/.test(prompt)) {
     process.stderr.write('simulated crash\n');
     process.exit(3);
+  }
+  if (/get stuck/.test(prompt)) {
+    stuck = true;
+    setInterval(() => undefined, 1_000);
+    await new Promise(() => undefined);
   }
   if (/emit garbage/.test(prompt)) process.stdout.write('this is not json\n');
   if (/What number/.test(prompt)) {
@@ -90,7 +102,7 @@ async function drain() {
   while (queue.length) {
     interrupted = false;
     emit({ type: 'system', subtype: 'init', cwd: process.cwd() });
-    await respondTo(queue.shift());
+    await respondTo(queue.splice(0).join('\n'));
     emit({ type: 'result', subtype: interrupted ? 'error_during_execution' : 'success', is_error: interrupted, usage: { input_tokens: 10, output_tokens: 5 } });
   }
   working = false;
@@ -101,20 +113,24 @@ process.stdin.on('data', (chunk) => {
   buffer += chunk;
   const lines = buffer.split('\n');
   buffer = lines.pop();
-  for (const line of lines.filter(Boolean)) {
+  for (const line of stuck ? [] : lines.filter(Boolean)) {
     const message = JSON.parse(line);
     if (message.type === 'user') {
       queue.push(message.message.content);
       drain();
     } else if (message.type === 'control_response') {
       approvals.get(message.response.request_id)?.(message.response.response);
+      approvals.delete(message.response.request_id);
     } else if (message.type === 'control_request') {
       if (message.request.subtype === 'interrupt') {
         interrupted = true;
-        approvals.forEach((resolve) => resolve({ behavior: 'deny' }));
+        approvals.forEach((resolve, request_id) => {
+          emit({ type: 'control_cancel_request', request_id });
+          resolve({ behavior: 'deny' });
+        });
       }
       emit({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response: {} } });
     }
   }
 });
-process.stdin.on('end', () => process.exit(0));
+process.stdin.on('end', () => { if (!stuck) process.exit(0); });

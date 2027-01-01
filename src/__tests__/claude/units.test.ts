@@ -36,6 +36,17 @@ describe('PermissionRules', () => {
     expect(rules({ tool: 'Bash', action: 'allow', patterns: ['npm *'] }).allows('Bash', { command })).toBe(allowed);
   });
 
+  it('ignores rules with malformed patterns', () => {
+    const instance = rules({ tool: 'Bash', action: 'allow', patterns: 'npm *' }, { tool: 'Read', action: 'allow' });
+    expect(instance.allows('Bash', { command: 'npm test' })).toBe(false);
+    expect(instance.allows('Read', {})).toBe(true);
+  });
+
+  it('never matches PowerShell commands against patterns', () => {
+    const instance = rules({ tool: 'PowerShell', action: 'allow', patterns: ['npm test*'] });
+    expect(instance.allows('PowerShell', { command: 'npm test (Remove-Item -Recurse ~)' })).toBe(false);
+  });
+
   it('keeps the previous rules when the update is malformed', () => {
     const instance = new PermissionRules();
     instance.update('nonsense');
@@ -74,16 +85,17 @@ describe('removeLegacyHooks', () => {
   const file = path.join(os.homedir(), 'legacy-settings.json');
 
   it('removes only ForkOff hooks', () => {
-    const own = { matcher: 'Bash', hooks: [{ type: 'command', command: 'my-hook.sh' }] };
+    const own = { matcher: 'Bash', hooks: [{ type: 'command', command: '/home/me/forkoff-cli/.claude/hooks/block-secrets.sh' }] };
+    const beside = { type: 'command', command: 'audit.sh' };
     fs.writeFileSync(file, JSON.stringify({
       model: 'opus',
       hooks: {
-        PreToolUse: [own, { hooks: [{ type: 'command', command: 'node "/lib/forkoff/dist/tools/permission-hook.js"' }] }],
+        PreToolUse: [own, { hooks: [{ type: 'command', command: 'node "/lib/forkoff/dist/tools/permission-hook.js"' }, beside] }],
         Notification: [{ matcher: '.*', hooks: ['forkoff-hook'] }],
       },
     }));
     expect(removeLegacyHooks(file)).toBe(true);
-    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ model: 'opus', hooks: { PreToolUse: [own] } });
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ model: 'opus', hooks: { PreToolUse: [own, { hooks: [beside] }] } });
     expect(removeLegacyHooks(file)).toBe(false);
   });
 

@@ -111,6 +111,19 @@ describe(`phone to Claude, ${LIVE ? 'live' : 'scripted'}`, () => {
     expect(fs.existsSync(file('later.txt'))).toBe(true);
   });
 
+  it('withdraws an approval when the turn is stopped', async () => {
+    const session = await openSession();
+    const turn = session.say('Use the Write tool to create withdrawn.txt containing yes. Then reply with exactly: done');
+    const { promptId } = await turn.prompt();
+    phone.send('claude_abort', { sessionKey: session.id });
+    await phone.waitFor('permission_resolved', (data) => data.promptIds.includes(promptId));
+    const from = phone.received.length;
+    answer(promptId, { decision: 'allow', sessionKey: session.id });
+    const event = await phone.waitFor('claude_session_event', (data) => data.sessionKey === session.id, { from });
+    expect(event.event.message).toMatch(/no longer waiting/);
+    expect(fs.existsSync(file('withdrawn.txt'))).toBe(false);
+  });
+
   it('runs two sessions without mixing their approvals', async () => {
     const [one, two] = [await openSession(), await openSession()];
     const turns = [one, two].map((session, index) =>

@@ -14,9 +14,16 @@ export function connectClaude(usageTracker: UsageTracker): void {
 }
 
 export function resendPendingPrompts(): void {
-  for (const { id, sessionKey, prompts } of claudeManager.pendingPrompts()) {
+  for (const { id, prompts } of claudeManager.pendingPrompts()) {
     wsClient.sendPendingPermissionsSync({ terminalSessionId: id, sessionKey: id, prompts });
-    if (sessionKey !== id) wsClient.sendPendingPermissionsSync({ terminalSessionId: id, sessionKey, prompts });
+  }
+}
+
+export async function sendToSession(id: string, message: string): Promise<void> {
+  try {
+    if (!await claudeManager.send(id, message)) throw new Error('Claude is not accepting input.');
+  } catch (error) {
+    reportError(id, error);
   }
 }
 
@@ -25,7 +32,11 @@ function forwardToMobile(usageTracker: UsageTracker): void {
   claudeManager.on('tool_activity', (data: any) => wsClient.sendToolActivity(data));
   claudeManager.on('thinking_content', (data: any) => wsClient.sendThinkingContent(data));
   claudeManager.on('task_progress', (data: any) => wsClient.sendTaskProgress(data));
-  claudeManager.on('permission_prompt', (prompt: PermissionPrompt) => wsClient.sendPermissionPrompt(prompt));
+  claudeManager.on('permission_prompt', (prompt: PermissionPrompt) => {
+    wsClient.sendPermissionPrompt(prompt);
+    wsClient.sendAttention();
+  });
+  claudeManager.on('permission_resolved', (data: any) => wsClient.sendPermissionResolved(data));
 
   claudeManager.on('token_usage', (data: any) => {
     usageTracker.recordUsage(data.usage.inputTokens, data.usage.outputTokens);
@@ -42,7 +53,7 @@ function forwardToMobile(usageTracker: UsageTracker): void {
         event: { type: 'error', message: data.error },
       });
     }
-    for (const sessionKey of new Set([data.sessionKey, data.terminalSessionId])) {
+    for (const sessionKey of new Set([data.claudeSessionId ?? data.terminalSessionId, data.terminalSessionId])) {
       wsClient.sendClaudeSessionUpdate({
         sessionKey,
         directory: data.directory,
@@ -84,7 +95,7 @@ function acceptFromMobile(usageTracker: UsageTracker): void {
     }
   });
 
-  wsClient.on('user_message', async (data: any) => {
+  wsClient.on('user_message', (data: any) => {
     const id = data.sessionKey;
     if (!id) return;
     try {
@@ -97,14 +108,21 @@ function acceptFromMobile(usageTracker: UsageTracker): void {
         });
         sendActive(id, data.directory);
       }
-      if (!await claudeManager.send(id, data.message)) throw new Error('Claude is not accepting input.');
+      void sendToSession(id, data.message);
     } catch (error) {
       reportError(id, error);
     }
   });
 
   wsClient.on('permission_response', (data: any) => {
-    claudeManager.respond(data.promptId, { decision: data.decision === 'allow' ? 'allow' : 'deny', reason: data.reason, answers: data.answers });
+    const answered = claudeManager.respond(data.promptId, {
+      decision: data.decision === 'allow' ? 'allow' : 'deny',
+      reason: data.reason,
+      answers: data.answers,
+    });
+    if (answered) return;
+    wsClient.sendPermissionResolved({ promptIds: [data.promptId] });
+    if (data.sessionKey) reportError(data.sessionKey, new Error('Claude is no longer waiting for this approval.'));
   });
   wsClient.on('permission_rules_sync', (data: any) => claudeManager.updateRules(data.rules));
   wsClient.on('claude_abort', (data: any) => {

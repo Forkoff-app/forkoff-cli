@@ -63,15 +63,14 @@ export class CloudRelayClient extends EventEmitter {
   start(): Promise<void> {
     return new Promise((resolve, reject) => {
       this.socket = io(this.url, {
-        auth: {
+        auth: (authenticate) => authenticate({
           clientType: 'cli',
           deviceId: this.deviceId,
           deviceName: this.deviceName,
           platform: process.platform,
           hostname: require('os').hostname(),
           relayToken: this.relayToken,
-          userId: config.userId,
-        },
+        }),
         transports: ['websocket'],
         reconnection: true,
         reconnectionAttempts: Infinity,

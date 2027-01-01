@@ -9,7 +9,7 @@ import { wsClient } from './websocket';
 import { terminalManager } from './terminal';
 import { approvalManager } from './approval';
 import { toolDetector, claudeSessionDetector } from './tools';
-import { connectClaude } from './claude/bridge';
+import { connectClaude, sendToSession } from './claude/bridge';
 import { removeLegacyHooks } from './claude/legacy-hooks';
 import { claudeManager } from './claude/manager';
 import { transcriptStreamer } from './transcript-streamer';
@@ -551,7 +551,7 @@ async function startConnection(): Promise<void> {
     // Set up event handlers
     wsClient.on('terminal_command', async (data) => {
       if (claudeManager.has(data.terminalSessionId)) {
-        await claudeManager.send(data.terminalSessionId, data.command);
+        await sendToSession(data.terminalSessionId, data.command);
         return;
       }
 
