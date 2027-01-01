@@ -9,6 +9,8 @@
  */
 
 const mockExecSync = jest.fn();
+const mockFindOnPath = jest.fn();
+jest.mock('../claude/command', () => ({ findOnPath: (name: string) => mockFindOnPath(name) ?? null }));
 jest.mock('child_process', () => ({
   execSync: mockExecSync,
 }));
@@ -66,27 +68,13 @@ describe('startup', () => {
       expect(mockExecSync).not.toHaveBeenCalled();
     });
 
-    it('finds via which on darwin', () => {
-      setPlatform('darwin');
+    it('finds it on the PATH', () => {
       mockConfig.startupBinaryPath = null;
-      mockExecSync.mockReturnValue('/usr/local/bin/forkoff\n');
-      // startupBinaryPath is null → short-circuit, existsSync NOT called for cache.
-      // First existsSync call is for the which result → return true.
-      mockExistsSync.mockReturnValueOnce(true);
+      mockFindOnPath.mockReturnValueOnce('/usr/local/bin/forkoff');
 
       expect(getBinaryPath()).toBe('/usr/local/bin/forkoff');
-      expect(mockExecSync).toHaveBeenCalledWith('which forkoff', { encoding: 'utf-8' });
+      expect(mockFindOnPath).toHaveBeenCalledWith('forkoff');
       expect(mockConfig.startupBinaryPath).toBe('/usr/local/bin/forkoff');
-    });
-
-    it('finds via where on win32', () => {
-      setPlatform('win32');
-      mockConfig.startupBinaryPath = null;
-      mockExecSync.mockReturnValue('C:\\Program Files\\nodejs\\forkoff\r\n');
-      mockExistsSync.mockReturnValueOnce(true);
-
-      expect(getBinaryPath()).toBe('C:\\Program Files\\nodejs\\forkoff');
-      expect(mockExecSync).toHaveBeenCalledWith('where forkoff', { encoding: 'utf-8' });
     });
 
     it('falls back to process.argv[1] when which/where fails', () => {

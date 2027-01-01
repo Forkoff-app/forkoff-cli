@@ -36,7 +36,11 @@ export class Phone {
     this.socket = socket;
     const secured = new Promise<void>((resolve) => {
       socket.on('encrypted_key_exchange_init', (init) => {
-        socket.emit('encrypted_key_exchange_ack', this.crypto.handleKeyExchangeInit(init));
+        try {
+          socket.emit('encrypted_key_exchange_ack', this.crypto.handleKeyExchangeInit(init));
+        } catch (error) {
+          return this.record({ event: 'refused', data: (error as Error).message });
+        }
         this.record({ event: 'secured', data: init.senderDeviceId });
         resolve();
       });

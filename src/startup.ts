@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { execSync } from 'child_process';
+import { findOnPath } from './claude/command';
 import { config } from './config';
 
 const REG_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';
@@ -30,9 +31,8 @@ export function getBinaryPath(): string {
 
   // Try to find forkoff in PATH
   try {
-    const cmd = process.platform === 'win32' ? 'where forkoff' : 'which forkoff';
-    const result = execSync(cmd, { encoding: 'utf-8' }).trim().split(/\r?\n/)[0];
-    if (result && fs.existsSync(result)) {
+    const result = findOnPath('forkoff');
+    if (result) {
       config.startupBinaryPath = result;
       return result;
     }

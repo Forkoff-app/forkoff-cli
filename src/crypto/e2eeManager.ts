@@ -19,31 +19,20 @@ import { pairingProof, sameProof } from './pairing';
 import {
   storePrivateKey,
   getPrivateKey,
-  storeSessionKey,
-  getSessionKey,
-  clearSessionKeys,
   storeSigningKeyPair,
   getSigningKeyPair,
   loadTrustedPeerKeys,
   getTrustedPeerKey,
   trustPeerKey,
   removeTrustedPeerKey,
+  deleteStoredSessions,
 } from './keyStorage';
-import {
-  initSessionPersistence,
-  persistSessionKey,
-  loadPersistedSessionKey,
-  deletePersistedSession,
-  deleteAllPersistedSessions,
-  listPersistedSessions,
-} from './sessionPersistence';
 import {
   E2EEKeyPair,
   SigningKeyPair,
   KeyExchangeInit,
   KeyExchangeAck,
   EncryptedMessage,
-  SessionKeys,
 } from './types';
 
 interface ActiveSession {
@@ -61,7 +50,6 @@ export class E2EEManager {
   private initialized = false;
   private pairingSecret: string | null = null;
 
-  // In-memory active sessions (parallel to keyStorage for fast access)
   private sessions = new Map<string, ActiveSession>();
 
   // Session expiry limits — re-key required after either threshold
@@ -112,8 +100,7 @@ export class E2EEManager {
     // Load trusted peer keys from disk
     loadTrustedPeerKeys();
 
-    // Initialize session persistence encryption (derives key from identity private key)
-    initSessionPersistence(this.keyPair.privateKey);
+    deleteStoredSessions();
 
     this.initialized = true;
   }
@@ -298,7 +285,6 @@ export class E2EEManager {
     console.log(`[E2EE] Key exchange init processed — session established with peer ${init.senderDeviceId.substring(0, 8)}...`);
 
     // Store session
-    const sessionId = `session-${init.senderDeviceId}-${this.deviceId}-${Date.now()}`;
     this.sessions.set(init.senderDeviceId, {
       sendKey,
       receiveKey,
@@ -306,19 +292,6 @@ export class E2EEManager {
       lastReceivedCounter: -1,
       createdAt: Date.now(),
     });
-    storeSessionKey(init.senderDeviceId, sendKey, receiveKey, sessionId);
-
-    // Persist to disk for reconnection resilience
-    const sessionKeys: SessionKeys = {
-      sendKey,
-      receiveKey,
-      sessionId,
-      deviceId: init.senderDeviceId,
-      messageCounter: 0,
-      lastReceivedCounter: -1,
-      createdAt: Date.now(),
-    };
-    persistSessionKey(this.deviceId, init.senderDeviceId, sessionKeys);
 
     // E2EE session established
 
@@ -339,7 +312,7 @@ export class E2EEManager {
    * Handle an incoming key exchange ack from a remote device.
    * Verifies the peer's identity and completes the key exchange.
    */
-  handleKeyExchangeAck(ack: KeyExchangeAck): void {
+  handleKeyExchangeAck(ack: KeyExchangeAck): boolean {
     const peerId = ack.senderDeviceId;
     let pendingEntry = this.pendingExchanges.get(peerId);
     let pendingKey = peerId;
@@ -377,7 +350,6 @@ export class E2EEManager {
     console.log(`[E2EE] Key exchange ack processed — session established with peer ${peerId.substring(0, 8)}...`);
 
     // Store session
-    const sessionId = `session-${this.deviceId}-${peerId}-${Date.now()}`;
     this.sessions.set(peerId, {
       sendKey,
       receiveKey,
@@ -385,60 +357,9 @@ export class E2EEManager {
       lastReceivedCounter: -1,
       createdAt: Date.now(),
     });
-    storeSessionKey(peerId, sendKey, receiveKey, sessionId);
-
-    // Persist to disk
-    const sessionKeys: SessionKeys = {
-      sendKey,
-      receiveKey,
-      sessionId,
-      deviceId: peerId,
-      messageCounter: 0,
-      lastReceivedCounter: -1,
-      createdAt: Date.now(),
-    };
-    persistSessionKey(this.deviceId, peerId, sessionKeys);
 
     this.pendingExchanges.delete(pendingKey);
-
-    // E2EE session established
-  }
-
-  /**
-   * Attempts to restore a persisted session after reconnection.
-   * If the session has expired, it is deleted from persistence and not restored.
-   */
-  async restorePersistedSession(targetDeviceId: string): Promise<boolean> {
-    const persisted = loadPersistedSessionKey(this.deviceId, targetDeviceId);
-    if (!persisted) {
-      return false;
-    }
-
-    this.sessions.set(targetDeviceId, {
-      sendKey: persisted.sendKey,
-      receiveKey: persisted.receiveKey,
-      outgoingCounter: persisted.messageCounter,
-      lastReceivedCounter: persisted.lastReceivedCounter,
-      createdAt: persisted.createdAt ?? Date.now(),
-    });
-
-    // Check if the restored session is already expired
-    if (this.isSessionExpired(targetDeviceId)) {
-      console.log(`[E2EE] Persisted session with ${targetDeviceId} has expired — deleting`);
-      this.sessions.delete(targetDeviceId);
-      deletePersistedSession(this.deviceId, targetDeviceId);
-      return false;
-    }
-
-    storeSessionKey(targetDeviceId, persisted.sendKey, persisted.receiveKey, persisted.sessionId);
-
-    // Restored persisted E2EE session
-    return true;
-  }
-
-  /** Lists all devices with persisted sessions */
-  listPersistedDevices(): string[] {
-    return listPersistedSessions(this.deviceId);
+    return proven;
   }
 
   /** Check if an encrypted session is established with a device */
@@ -520,30 +441,13 @@ export class E2EEManager {
     this.pendingExchanges.delete(deviceId);
   }
 
-  /**
-   * Cleans up all session keys and pending exchanges.
-   * @param deletePersisted - Whether to delete persisted sessions from disk
-   */
-  cleanup(deletePersisted = false): void {
-    clearSessionKeys();
+  cleanup(): void {
     this.sessions.clear();
     this.pendingExchanges.clear();
-
-    if (deletePersisted) {
-      deleteAllPersistedSessions(this.deviceId);
-    }
   }
 
-  /** Removes a specific persisted session */
-  removePersistedSession(targetDeviceId: string): void {
-    deletePersistedSession(this.deviceId, targetDeviceId);
-  }
-
-  /** Reset TOFU trust for a peer (used on re-pair so new keys are accepted) */
-  resetPeerTrust(targetDeviceId: string): void {
-    removeTrustedPeerKey(targetDeviceId);
-    this.sessions.delete(targetDeviceId);
-    this.pendingExchanges.delete(targetDeviceId);
-    deletePersistedSession(this.deviceId, targetDeviceId);
+  forgetPeer(deviceId: string): void {
+    removeTrustedPeerKey(deviceId);
+    this.clearSession(deviceId);
   }
 }

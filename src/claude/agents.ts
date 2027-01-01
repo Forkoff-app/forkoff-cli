@@ -1,5 +1,5 @@
-import spawn from 'cross-spawn';
-import { claudeEnv } from './environment';
+import { ChildProcess } from 'child_process';
+import { launchClaude } from './command';
 import { ClaudeSession } from './session';
 import { SessionStatus } from './types';
 
@@ -16,7 +16,12 @@ export interface AgentSummary {
 
 export function listRunningAgents(): Promise<any[]> {
   return new Promise((resolve) => {
-    const proc = spawn('claude', ['agents', '--json', '--all'], { env: claudeEnv(), stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+    let proc: ChildProcess;
+    try {
+      proc = launchClaude(['agents', '--json', '--all'], { stdio: ['ignore', 'pipe', 'ignore'] });
+    } catch {
+      return resolve([]);
+    }
     const timer = setTimeout(() => proc.kill(), LIST_TIMEOUT_MS);
     let output = '';
     proc.stdout!.on('data', (data) => { output += data; });

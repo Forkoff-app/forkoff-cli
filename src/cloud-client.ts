@@ -21,11 +21,14 @@ const MOBILE_EVENTS = [
   'encrypted_key_exchange_init', 'encrypted_key_exchange_ack', 'encrypted_message',
 ];
 
+const RETRY_MS = 5_000;
+
 export interface CloudRelayOptions {
   url: string;
   deviceId: string;
   deviceName: string;
   relayToken?: string | null;
+  onRefused?: (message: string) => void;
 }
 
 export class CloudRelayClient extends EventEmitter {
@@ -37,7 +40,7 @@ export class CloudRelayClient extends EventEmitter {
   /** The pairing code the CLI generated — sent to relay for registration */
   private currentPairingCode: string | null = null;
 
-  constructor(options: CloudRelayOptions) {
+  constructor(private options: CloudRelayOptions) {
     super();
     this.url = options.url;
     this.deviceId = options.deviceId;
@@ -110,11 +113,19 @@ export class CloudRelayClient extends EventEmitter {
 
       this.socket.on('disconnect', (reason) => {
         console.log(`[CloudRelay] Disconnected: ${reason}`);
+        if (reason !== 'io server disconnect') return;
+        if (this.currentPairingCode) this.options.onRefused?.('The relay closed the connection, so this code no longer works. Run "forkoff pair" again.');
+        else setTimeout(() => this.socket?.connect(), RETRY_MS).unref();
+      });
+
+      this.socket.on('not_paired', () => {
+        if (!this.currentPairingCode) this.options.onRefused?.('This computer is no longer paired with a phone. Run "forkoff pair".');
       });
 
       // Handle cloud pairing flow: relay sends pair_device when mobile enters our code
       this.socket.on('pair_device', (data: any) => {
         console.log(`[CloudRelay] Pairing request received from mobile`);
+        this.currentPairingCode = null;
         // Emit internally so WebSocketClient can handle it
         this.emit('pair_device', { mobileDeviceId: data.mobileDeviceId });
 

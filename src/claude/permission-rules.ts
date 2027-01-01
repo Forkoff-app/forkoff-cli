@@ -10,7 +10,7 @@ const SHELL_CONTROL = /[;&|<>`\r\n]|\$\(/;
 const DEFAULT_RULES: PermissionRule[] = [
   'Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch',
   'TaskCreate', 'TaskUpdate', 'TaskGet', 'TaskList', 'TaskOutput', 'TaskStop',
-  'Skill', 'EnterPlanMode', 'ExitPlanMode',
+  'Skill', 'EnterPlanMode',
 ].map((tool) => ({ tool, action: 'allow' }));
 
 function isValidRule(rule: any): rule is PermissionRule {
@@ -32,9 +32,11 @@ export class PermissionRules {
     const rule = this.rules.find((candidate) => candidate.tool === toolName);
     if (rule?.action !== 'allow') return false;
     if (!rule.patterns?.length) return true;
-    if (toolName !== 'Bash') return false;
+    if (toolInput.dangerouslyDisableSandbox) return false;
     const command = String(toolInput.command ?? '');
-    return !SHELL_CONTROL.test(command) && rule.patterns.some((pattern) => matchesGlob(command, pattern));
+    if (SHELL_CONTROL.test(command)) return false;
+    if (toolName === 'PowerShell') return rule.patterns.includes(command.trim());
+    return toolName === 'Bash' && rule.patterns.some((pattern) => matchesGlob(command, pattern));
   }
 }
 

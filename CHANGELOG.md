@@ -28,6 +28,12 @@ Each release is tagged `v<version>` in git and published to npm.
 - The machine reconnects to the relay with its current token after pairing.
 - Session folders come from Claude's own records, so names with dots or hyphens and worktrees are correct.
 - Reopening a phone-started session under its Claude ID no longer starts a second process.
+- Messages sent just after the computer reconnects to the relay are no longer lost.
+- `forkoff pair` reports success only after the phone has confirmed the whole code.
+- `forkoff connect` says so when the phone has unpaired this computer, instead of waiting forever.
+- "Don't ask again" works for PowerShell commands that are exactly the same.
+- Transcript lines read while Claude was still writing them reach the phone.
+- A cut-off terminal approval request no longer stops the CLI.
 
 ### Security
 - Local mode (`--local`) now requires the pairing code. Before, anyone on the same network could connect and run commands. Phones paired locally with 1.x must pair again.
@@ -35,6 +41,10 @@ Each release is tagged `v<version>` in git and published to npm.
 - Five wrong pairing codes disable the code.
 - Pairing codes now include a secret the relay never sees. Phone and computer use it to prove who they are, so a dishonest relay cannot pose as either. Pairing needs the 2.0 app and relay; phones that are already paired keep working.
 - Malformed messages no longer crash the CLI.
+- Claude is started only from the `PATH`. A file named `claude` in a project folder could run instead on Windows.
+- Encryption keys are no longer saved to disk. After a restart, recorded messages could be replayed. Keys saved by 1.x are deleted.
+- A remembered command asks again when Claude wants to run it outside the sandbox, and starting on a plan always asks first.
+- `forkoff disconnect`, or unpairing on the phone, also forgets the phone's key.
 - Updated dependencies with known vulnerabilities.
 - Shell auto-approve patterns no longer match chained commands such as `npm test && rm -rf ~`.
 - Tools in sessions nobody took over are no longer approved automatically.

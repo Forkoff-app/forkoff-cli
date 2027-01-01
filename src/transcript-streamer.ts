@@ -37,6 +37,12 @@ interface TranscriptFetchResult {
 
 const MAX_WATCHERS = 50;
 
+function trackUnfinishedLine(stream: fs.ReadStream): () => number {
+  let last = '\n';
+  stream.on('data', (chunk) => { last = String(chunk).slice(-1); });
+  return () => (last === '\n' ? 0 : 1);
+}
+
 class TranscriptStreamer extends EventEmitter {
   private watchers: Map<string, chokidar.FSWatcher> = new Map();
   private fileSizes: Map<string, number> = new Map();
@@ -63,6 +69,7 @@ class TranscriptStreamer extends EventEmitter {
       let lineNumber = 0;
 
       const fileStream = fs.createReadStream(transcriptPath, { encoding: 'utf8' });
+      const unfinished = trackUnfinishedLine(fileStream);
       const rl = readline.createInterface({
         input: fileStream,
         crlfDelay: Infinity,
@@ -78,7 +85,7 @@ class TranscriptStreamer extends EventEmitter {
       });
 
       rl.on('close', () => {
-        this.lastLineNumbers.set(transcriptPath, lineNumber);
+        this.lastLineNumbers.set(transcriptPath, lineNumber - unfinished());
 
         const totalEntries = allEntries.length;
         let resultEntries: TranscriptEntry[];
@@ -161,30 +168,16 @@ class TranscriptStreamer extends EventEmitter {
           return;
         }
 
-        const newStats = fs.statSync(transcriptPath);
-        console.log(`[Transcript] File changed: ${sessionKey}, size: ${newStats.size}`);
-        const oldSize = this.fileSizes.get(sessionKey) || 0;
-
-        // Only process if file grew
-        if (newStats.size > oldSize) {
-          // Acquire lock
-          this.processingLock.set(sessionKey, true);
-          this.fileSizes.set(sessionKey, newStats.size);
-
-          try {
-            // Read new lines from the file
-            const newEntries = await this.readNewLines(transcriptPath, sessionKey);
-
-            for (const entry of newEntries) {
-              this.emit('update', {
-                sessionKey,
-                entry,
-              });
-            }
-          } finally {
-            // Release lock
-            this.processingLock.set(sessionKey, false);
+        this.processingLock.set(sessionKey, true);
+        try {
+          for (;;) {
+            const { size } = fs.statSync(transcriptPath);
+            if (!this.watchers.has(sessionKey) || size <= (this.fileSizes.get(sessionKey) || 0)) break;
+            this.fileSizes.set(sessionKey, size);
+            for (const entry of await this.readNewLines(transcriptPath, sessionKey)) this.emit('update', { sessionKey, entry });
           }
+        } finally {
+          this.processingLock.set(sessionKey, false);
         }
       } catch (error) {
         // File might be temporarily unavailable
@@ -230,6 +223,7 @@ class TranscriptStreamer extends EventEmitter {
       console.log(`[Transcript] readNewLines: lastLineNumber=${lastLineNumber}`);
 
       const fileStream = fs.createReadStream(transcriptPath, { encoding: 'utf8' });
+      const unfinished = trackUnfinishedLine(fileStream);
       const rl = readline.createInterface({
         input: fileStream,
         crlfDelay: Infinity,
@@ -254,8 +248,8 @@ class TranscriptStreamer extends EventEmitter {
 
       rl.on('close', () => {
         console.log(`[Transcript] readNewLines complete: totalLines=${lineNumber}, newLines=${newLinesFound}, entries=${entries.length}`);
-        this.lastLineNumbers.set(transcriptPath, lineNumber);
-        resolve(entries);
+        this.lastLineNumbers.set(transcriptPath, lineNumber - unfinished());
+        resolve(unfinished() ? entries.filter((entry) => entry.lineNumber < lineNumber) : entries);
       });
 
       rl.on('error', () => {

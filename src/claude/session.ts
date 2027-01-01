@@ -1,8 +1,7 @@
 import { EventEmitter } from 'events';
 import { ChildProcess } from 'child_process';
 import { randomUUID } from 'crypto';
-import spawn from 'cross-spawn';
-import { claudeEnv } from './environment';
+import { launchClaude } from './command';
 import { killTree } from './kill-tree';
 import { LiveReply } from './live-reply';
 import { PermissionRules } from './permission-rules';
@@ -100,11 +99,10 @@ export class ClaudeSession extends EventEmitter {
     if (this.unrestricted) args.push('--dangerously-skip-permissions');
     else args.push('--permission-mode', this.settings.permissionMode);
 
-    const proc = spawn('claude', args, {
+    const proc = launchClaude(args, {
       cwd: this.workingDirectory,
-      env: { ...claudeEnv(), CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING: 'true' },
+      env: { CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING: 'true' },
       stdio: 'pipe',
-      windowsHide: true,
     });
     const protocol = new ClaudeProtocol(proc);
     this.proc = proc;

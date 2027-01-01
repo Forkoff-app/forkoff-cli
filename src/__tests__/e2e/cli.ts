@@ -61,6 +61,10 @@ export class CliUnderTest {
     return fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : [];
   }
 
+  exited(): Promise<void> {
+    return new Promise((resolve) => { this.proc!.exitCode === null ? this.proc!.once('close', () => resolve()) : resolve(); });
+  }
+
   async stop(): Promise<void> {
     const proc = this.proc;
     if (proc && proc.exitCode === null) {

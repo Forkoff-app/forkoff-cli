@@ -274,6 +274,7 @@ export class WebSocketClient extends EventEmitter {
       deviceId,
       deviceName: config.deviceName,
       relayToken: config.relayToken,
+      onRefused: (message) => this.emit('refused', message),
     });
 
     this.server = cloudClient;
@@ -292,16 +293,7 @@ export class WebSocketClient extends EventEmitter {
       this.sendHeartbeat(); // Immediate status update — don't wait for first 30s interval
       this.startHeartbeat();
 
-      // SECURITY: Clear stale E2EE peer state on every mobile connect.
-      // Mobile sessions are in-memory only — lost on app restart/reconnect.
-      // Without this, CLI would encrypt with a restored persisted session
-      // that mobile can't decrypt, causing "No session established" errors.
-      // A fresh key exchange will re-establish the session after debounce.
-      if (this.e2eePeerDeviceId) {
-        console.log(`[E2EE] Clearing stale peer state (mobile reconnected)`);
-        this.e2eeManager?.clearSession(this.e2eePeerDeviceId);
-        this.e2eePeerDeviceId = null;
-      }
+      this.e2eePeerDeviceId = null;
 
       // Debounce E2EE key exchange initiation.
       // Relay fires multiple mobile_connected events with different IDs per connection cycle.
@@ -321,7 +313,6 @@ export class WebSocketClient extends EventEmitter {
         try {
           this._keyExchangePending = true;
           console.log(`[E2EE] Initiating key exchange with ${targetId.substring(0, 8)}...`);
-          this.e2eeManager.clearSession(targetId);
           const initPayload = this.e2eeManager.createKeyExchangeInit(targetId);
           this.server?.emitToMobile('encrypted_key_exchange_init', {
             ...initPayload,
@@ -341,6 +332,7 @@ export class WebSocketClient extends EventEmitter {
         this._keyExchangeDebounceTimer = null;
       }
       this._keyExchangePending = false;
+      if (data.reason === 'unpaired' && data.deviceId) this.e2eeManager?.forgetPeer(data.deviceId);
       this.emit('disconnected', data.reason);
       this.stopHeartbeat();
     });
@@ -384,10 +376,11 @@ export class WebSocketClient extends EventEmitter {
       if (!this.e2eeManager) return;
       try {
         console.log(`[E2EE] Received key exchange ack from ${data.senderDeviceId.substring(0, 8)}...`);
-        this.e2eeManager.handleKeyExchangeAck(data);
+        const proven = this.e2eeManager.handleKeyExchangeAck(data);
         this._keyExchangePending = false;
         this.e2eePeerDeviceId = data.senderDeviceId;
         console.log(`[E2EE] Key exchange complete — session established`);
+        if (proven) this.emit('paired');
         this.emit('e2ee_established', { peerDeviceId: data.senderDeviceId });
         this.flushSensitiveQueue();
         this.sendAllUsageStats();
@@ -471,17 +464,6 @@ export class WebSocketClient extends EventEmitter {
     this.e2eeManager = new E2EEManager(deviceId);
     await this.e2eeManager.initialize();
     this.e2eeInitialized = true;
-
-    // Restore any persisted sessions
-    const persisted = this.e2eeManager.listPersistedDevices();
-    for (const targetDeviceId of persisted) {
-      const restored = await this.e2eeManager.restorePersistedSession(targetDeviceId);
-      if (restored) {
-        // Restored persisted E2EE session
-      }
-    }
-
-    // E2EE initialized
   }
 
   /**
@@ -609,7 +591,7 @@ export class WebSocketClient extends EventEmitter {
   /** SECURITY: Check if plaintext inbound events should be dropped (E2EE active with peer) */
   disconnect(): void {
     this.stopHeartbeat();
-    this.e2eeManager?.cleanup(false);
+    this.e2eeManager?.cleanup();
     this.e2eeManager = null;
     this.e2eeInitialized = false;
     this.e2eePeerDeviceId = null;
@@ -621,6 +603,7 @@ export class WebSocketClient extends EventEmitter {
   }
 
   private startHeartbeat(): void {
+    this.stopHeartbeat();
     this.heartbeatInterval = setInterval(() => {
       this.sendHeartbeat();
     }, 30000); // Every 30 seconds

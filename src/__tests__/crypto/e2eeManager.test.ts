@@ -5,16 +5,6 @@ import * as keyGeneration from '../../crypto/keyGeneration';
 // Mock keytar to avoid actual OS keychain operations
 jest.mock('keytar');
 
-// Mock sessionPersistence to avoid disk I/O during tests
-jest.mock('../../crypto/sessionPersistence', () => ({
-  initSessionPersistence: jest.fn(),
-  persistSessionKey: jest.fn(),
-  loadPersistedSessionKey: jest.fn().mockReturnValue(null),
-  deletePersistedSession: jest.fn(),
-  deleteAllPersistedSessions: jest.fn(),
-  listPersistedSessions: jest.fn().mockReturnValue([]),
-}));
-
 async function signedPeer(id: string): Promise<E2EEManager> {
   const peer = new E2EEManager(id);
   peer.setPairingSecret('test-secret');
@@ -28,7 +18,6 @@ describe('CLI E2EE Manager', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
-    keyStorage.clearSessionKeys();
     ['device-123', 'device-456', 'device-789'].forEach(keyStorage.removeTrustedPeerKey);
   });
 
@@ -291,7 +280,6 @@ describe('CLI E2EE Manager', () => {
       manager.cleanup();
 
       expect(manager.hasSessionKey(targetDeviceId)).toBe(false);
-      expect(keyStorage.getSessionKey(targetDeviceId)).toBeNull();
     });
   });
 });

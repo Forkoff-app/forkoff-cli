@@ -1,10 +1,11 @@
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import {
+  deleteStoredSessions,
   storePrivateKey,
   getPrivateKey,
   deletePrivateKey,
-  storeSessionKey,
-  getSessionKey,
-  clearSessionKeys,
 } from '../../crypto/keyStorage';
 
 // Mock keytar to avoid actual OS keychain operations during tests
@@ -22,7 +23,6 @@ describe('CLI Key Storage', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     // Clear session keys between tests
-    clearSessionKeys();
   });
 
   describe('OS Keychain Operations', () => {
@@ -91,79 +91,11 @@ describe('CLI Key Storage', () => {
     });
   });
 
-  describe('Session Key Storage (In-Memory)', () => {
-    it('stores session keys in memory with directional sendKey/receiveKey', () => {
-      const deviceId = 'device-456';
-      const sendKey = new Uint8Array(32).fill(1);
-      const receiveKey = new Uint8Array(32).fill(2);
-      const sessionId = 'session-abc';
-
-      storeSessionKey(deviceId, sendKey, receiveKey, sessionId);
-
-      const retrieved = getSessionKey(deviceId);
-
-      expect(retrieved).toEqual({
-        sendKey,
-        receiveKey,
-        sessionId,
-        deviceId,
-        messageCounter: 0,
-        lastReceivedCounter: -1,
-      });
-    });
-
-    it('retrieves session keys by device ID', () => {
-      const deviceId = 'device-456';
-      const sendKey = new Uint8Array(32).fill(3);
-      const receiveKey = new Uint8Array(32).fill(4);
-      const sessionId = 'session-xyz';
-
-      storeSessionKey(deviceId, sendKey, receiveKey, sessionId);
-
-      const retrieved = getSessionKey(deviceId);
-
-      expect(retrieved?.sendKey).toEqual(sendKey);
-      expect(retrieved?.receiveKey).toEqual(receiveKey);
-      expect(retrieved?.sessionId).toBe(sessionId);
-      expect(retrieved?.deviceId).toBe(deviceId);
-      expect(retrieved?.messageCounter).toBe(0);
-      expect(retrieved?.lastReceivedCounter).toBe(-1);
-    });
-
-    it('returns null for non-existent session keys', () => {
-      const result = getSessionKey('nonexistent-device');
-
-      expect(result).toBeNull();
-    });
-
-    it('clears all session keys', () => {
-      const device1 = 'device-1';
-      const device2 = 'device-2';
-
-      storeSessionKey(device1, new Uint8Array(32).fill(1), new Uint8Array(32).fill(2), 'session-1');
-      storeSessionKey(device2, new Uint8Array(32).fill(3), new Uint8Array(32).fill(4), 'session-2');
-
-      clearSessionKeys();
-
-      expect(getSessionKey(device1)).toBeNull();
-      expect(getSessionKey(device2)).toBeNull();
-    });
-
-    it('overwrites existing session key for same device', () => {
-      const deviceId = 'device-123';
-      const firstSendKey = new Uint8Array(32).fill(1);
-      const firstRecvKey = new Uint8Array(32).fill(2);
-      const secondSendKey = new Uint8Array(32).fill(3);
-      const secondRecvKey = new Uint8Array(32).fill(4);
-
-      storeSessionKey(deviceId, firstSendKey, firstRecvKey, 'session-1');
-      storeSessionKey(deviceId, secondSendKey, secondRecvKey, 'session-2');
-
-      const retrieved = getSessionKey(deviceId);
-
-      expect(retrieved?.sendKey).toEqual(secondSendKey);
-      expect(retrieved?.receiveKey).toEqual(secondRecvKey);
-      expect(retrieved?.sessionId).toBe('session-2');
-    });
+  it('deletes session keys left behind by 1.x', () => {
+    const folder = path.join(os.homedir(), '.forkoff-cli', 'sessions');
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(folder, 'cli-phone.json'), 'old');
+    deleteStoredSessions();
+    expect(fs.existsSync(folder)).toBe(false);
   });
 });

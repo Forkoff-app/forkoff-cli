@@ -40,8 +40,6 @@ jest.mock('../crypto/e2eeManager', () => ({
   E2EEManager: jest.fn(() => ({
     initialize: jest.fn().mockResolvedValue(undefined),
     setPairingSecret: jest.fn(),
-    listPersistedDevices: jest.fn().mockReturnValue([]),
-    restorePersistedSession: jest.fn().mockResolvedValue(false),
     hasSessionKey: jest.fn().mockReturnValue(false),
     cleanup: jest.fn(),
   })),

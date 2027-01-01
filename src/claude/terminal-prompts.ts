@@ -15,7 +15,7 @@ export class TerminalPrompts extends EventEmitter {
   }
 
   start(port: number): Promise<number> {
-    const server = createServer((request, response) => void this.receive(request, response));
+    const server = createServer((request, response) => this.receive(request, response).catch(() => response.destroy()));
     this.server = server;
     return new Promise((resolve, reject) => {
       server.once('error', reject);

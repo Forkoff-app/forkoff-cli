@@ -1,4 +1,5 @@
 import * as fs from 'fs';
+import * as net from 'net';
 import * as os from 'os';
 import * as path from 'path';
 import { summarizeAgents } from '../../claude/agents';
@@ -51,6 +52,17 @@ describe('TerminalPrompts', () => {
     expect(await withdrawn).toBe('terminal-1');
     expect(prompts.pendingPrompts()).toEqual([]);
     await response;
+  });
+
+  it('survives a request that is cut off', async () => {
+    const { port } = new URL(url);
+    await new Promise<void>((resolve) => {
+      const socket = net.connect(Number(port), '127.0.0.1', () => {
+        socket.write('POST /forkoff/permission HTTP/1.1\r\nhost: x\r\nauthorization: Bearer secret\r\ncontent-length: 500\r\n\r\n{');
+        setTimeout(() => { socket.destroy(); setTimeout(resolve, 100); }, 100);
+      });
+    });
+    expect((await post(request, 'wrong')).status).toBe(404);
   });
 
   it('leaves phone sessions, malformed input and strangers alone', async () => {

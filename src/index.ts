@@ -6,6 +6,7 @@ import qrcode from 'qrcode-terminal';
 import * as crypto from 'crypto';
 import { config } from './config';
 import { createPairingSecret } from './crypto/pairing';
+import { forgetTrustedPeers } from './crypto/keyStorage';
 import { wsClient } from './websocket';
 import { terminalManager } from './terminal';
 import { approvalManager } from './approval';
@@ -21,6 +22,8 @@ import { remoteLogin, remoteLogout, remoteSignup, remoteStart, remoteStatus, rem
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
+
+const PROOF_TIMEOUT_MS = 30_000;
 
 /** Get the local network IP (first non-internal IPv4 address) */
 function getLocalIp(): string {
@@ -118,6 +121,7 @@ program
   .option('--local', 'Use local network relay instead of cloud relay')
   .action(async (options) => {
     const isLocal = options.local;
+    exitWhenRefused();
     const spinner = createSpinner(isLocal ? 'Starting local relay server...' : 'Connecting to cloud relay...').start();
 
     try {
@@ -183,22 +187,10 @@ program
       console.log(chalk.yellow('Waiting for mobile app to scan...'));
       console.log(chalk.dim('Press Ctrl+C to cancel\n'));
 
-      const pairData = await waitForPairing();
-
-      config.pairedAt = new Date().toISOString();
-
-      console.log(chalk.green('\n\u2713 Device paired successfully!'));
-      console.log(chalk.dim('\nStarting connection...\n'));
-
-      // Auto-register startup if not explicitly disabled
-      if (config.startupEnabled !== false) {
-        try {
-          await enableStartup();
-          console.log(chalk.green('Automatic startup registered. Use "forkoff startup --disable" to opt out.'));
-        } catch {
-          // Non-critical — don't fail pairing over this
-        }
-      }
+      const proven = new Promise<void>((resolve) => wsClient.once('paired', resolve));
+      await waitForPairing();
+      console.log(chalk.dim('Phone found. Checking the code...'));
+      void finishPairing(proven);
 
       // Continue to main connection (transport already running)
       await startConnection();
@@ -262,6 +254,8 @@ program
       }
     }
 
+    exitWhenRefused(() => { config.pairedAt = null; });
+
     // Determine relay mode: explicit flag > saved config
     const useLocal = options.local || config.relayMode === 'local';
 
@@ -298,6 +292,7 @@ program
     config.relayToken = null;
     config.pairId = null;
     config.pairedPhones = [];
+    forgetTrustedPeers();
 
     console.log(chalk.green('Device disconnected and unpaired.'));
     console.log(chalk.dim('Run "forkoff pair" to pair again.'));
@@ -993,6 +988,35 @@ async function startConnection(): Promise<void> {
     spinner.fail('Failed to connect');
     console.error(chalk.red(error.message || 'Unknown error'));
   }
+}
+
+async function finishPairing(proven: Promise<void>): Promise<void> {
+  const timeout = setTimeout(() => void quit('The phone did not confirm the whole code, so it was not paired. Run "forkoff pair" again.'), PROOF_TIMEOUT_MS);
+  await proven;
+  clearTimeout(timeout);
+  config.pairedAt = new Date().toISOString();
+  console.log(chalk.green('\n\u2713 Device paired successfully!'));
+  if (config.startupEnabled === false) return;
+  try {
+    await enableStartup();
+    console.log(chalk.green('Automatic startup registered. Use "forkoff startup --disable" to opt out.'));
+  } catch {
+    return;
+  }
+}
+
+function exitWhenRefused(before?: () => void): void {
+  wsClient.once('refused', (message: string) => {
+    before?.();
+    void quit(message);
+  });
+}
+
+async function quit(message: string): Promise<void> {
+  console.error(chalk.red(`\n${message}`));
+  await claudeManager.stopAll();
+  wsClient.disconnect();
+  process.exit(1);
 }
 
 // Helper function to wait for pairing via WebSocket event

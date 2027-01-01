@@ -9,6 +9,8 @@
  */
 
 import { execSync, spawnSync, spawn } from 'child_process';
+import crossSpawn from 'cross-spawn';
+import { findOnPath } from '../claude/command';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
@@ -104,11 +106,7 @@ class ToolDetector {
 
         // Get version
         try {
-          const versionOutput = execSync('claude --version', {
-            encoding: 'utf8',
-            timeout: 5000,
-            stdio: ['pipe', 'pipe', 'pipe']
-          }).trim();
+          const versionOutput = String(crossSpawn.sync(claudePath, ['--version'], { encoding: 'utf8', timeout: 5000, windowsHide: true }).stdout ?? '').trim();
           // Parse version from output like "claude 1.0.0" or similar
           const versionMatch = versionOutput.match(/[\d]+\.[\d]+\.[\d]+/);
           if (versionMatch) {
@@ -344,20 +342,7 @@ class ToolDetector {
    * Find a command in PATH
    */
   private findCommand(command: string): string | null {
-    try {
-      const cmd = this.platform === 'windows' ? 'where' : 'which';
-      const result = spawnSync(cmd, [command], {
-        encoding: 'utf8',
-        timeout: 5000,
-        stdio: ['pipe', 'pipe', 'pipe'],
-      });
-      if (result.status === 0 && result.stdout) {
-        return result.stdout.trim().split('\n')[0] || null;
-      }
-      return null;
-    } catch {
-      return null;
-    }
+    return findOnPath(command);
   }
 
   /**

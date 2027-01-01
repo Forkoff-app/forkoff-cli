@@ -46,6 +46,15 @@ jest.setTimeout(60_000);
     await phone.connect();
   });
 
+  it('stops when the phone has the right code but the wrong secret', async () => {
+    const phone = await connect('guessing-phone');
+    phone.sendRaw('pair_device', { pairingCode: cli.pairingCode.slice(0, 8), mobileDeviceId: 'guessing-phone' });
+    await phone.waitFor('refused');
+    await cli.exited();
+    expect(cli.output).toContain('did not confirm the whole code');
+    expect(cli.output).not.toContain('paired successfully');
+  });
+
   it('offers models and counts new sessions however they are started', async () => {
     const phone = await connect('counting-phone');
     await phone.pair(cli.pairingCode);

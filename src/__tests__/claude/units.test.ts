@@ -42,9 +42,20 @@ describe('PermissionRules', () => {
     expect(instance.allows('Read', {})).toBe(true);
   });
 
-  it('never matches PowerShell commands against patterns', () => {
-    const instance = rules({ tool: 'PowerShell', action: 'allow', patterns: ['npm test*'] });
+  it('matches PowerShell commands only when they are exactly the same', () => {
+    const instance = rules({ tool: 'PowerShell', action: 'allow', patterns: ['npm test*', 'npm run build'] });
+    expect(instance.allows('PowerShell', { command: 'npm run build' })).toBe(true);
     expect(instance.allows('PowerShell', { command: 'npm test (Remove-Item -Recurse ~)' })).toBe(false);
+  });
+
+  it('asks when a remembered command wants to leave the sandbox', () => {
+    const instance = rules({ tool: 'Bash', action: 'allow', patterns: ['npm test'] });
+    expect(instance.allows('Bash', { command: 'npm test' })).toBe(true);
+    expect(instance.allows('Bash', { command: 'npm test', dangerouslyDisableSandbox: true })).toBe(false);
+  });
+
+  it('asks before starting on a plan', () => {
+    expect(new PermissionRules().allows('ExitPlanMode', {})).toBe(false);
   });
 
   it('keeps the previous rules when the update is malformed', () => {

@@ -21,16 +21,6 @@ import * as keyStorage from '../../crypto/keyStorage';
 // Mock keytar
 jest.mock('keytar');
 
-// Mock sessionPersistence to avoid disk I/O
-jest.mock('../../crypto/sessionPersistence', () => ({
-  initSessionPersistence: jest.fn(),
-  persistSessionKey: jest.fn(),
-  loadPersistedSessionKey: jest.fn().mockReturnValue(null),
-  deletePersistedSession: jest.fn(),
-  deleteAllPersistedSessions: jest.fn(),
-  listPersistedSessions: jest.fn().mockReturnValue([]),
-}));
-
 describe('E2EE End-to-End Integration Test', () => {
   let mobileManager: E2EEManager;
   let cliManager: E2EEManager;
@@ -41,7 +31,6 @@ describe('E2EE End-to-End Integration Test', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
-    keyStorage.clearSessionKeys();
     ['mobile-device-123', 'cli-device-456'].forEach(keyStorage.removeTrustedPeerKey);
 
     // Mock key storage for both devices
