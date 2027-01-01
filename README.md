@@ -76,7 +76,7 @@ Keep this running to stream sessions to your phone in real-time.
 | `forkoff disconnect` | Disconnect and unpair device |
 | `forkoff config` | View/modify configuration |
 | `forkoff startup` | Manage automatic startup on login |
-| `forkoff tools` | Detect AI tools, install/uninstall hooks |
+| `forkoff tools` | Detect AI tools, remove old hooks |
 | `forkoff logs` | List, view, or clean debug logs |
 | `forkoff remote` | Route Claude Code through your self-hosted gateway |
 
@@ -93,8 +93,7 @@ forkoff config --reset           # Reset to defaults
 
 ```bash
 forkoff tools --detect           # Detect installed AI tools
-forkoff tools --install-hooks    # Install ForkOff hooks for Claude Code
-forkoff tools --uninstall-hooks  # Remove ForkOff hooks
+forkoff tools --uninstall-hooks  # Remove hooks left by ForkOff 1.x
 forkoff tools --watch            # Watch tool status changes
 ```
 
@@ -205,7 +204,8 @@ cd forkoff-cli
 npm install
 npm run dev       # Run with ts-node
 npm run build     # Compile TypeScript
-npm test          # Run tests
+npm test          # Run tests, including end-to-end with a scripted Claude
+npm run smoke     # Same scenarios against your real Claude (uses a little quota)
 ```
 
 ## Requirements

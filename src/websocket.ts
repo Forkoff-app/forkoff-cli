@@ -163,6 +163,7 @@ const ENFORCED_SENSITIVE_EVENTS = new Set([
   'transcript_update',
   // Claude reasoning
   'thinking_content',
+  'claude_message',
   // Approval context (contains code details)
   'claude_approval_request',
   'approval_request',
@@ -800,6 +801,13 @@ export class WebSocketClient extends EventEmitter {
   }): void {
     console.log(`[WS] Sending tool_activity: ${data.toolName} (${data.toolId})`);
     this.emitSensitive('tool_activity', data, this.e2eePeerDeviceId ?? undefined);
+  }
+
+  sendClaudeMessage(data: {
+    sessionKey: string;
+    message: { id: string; type: 'assistant'; content: string; partial: boolean };
+  }): void {
+    this.emitSensitive('claude_message', data, this.e2eePeerDeviceId ?? undefined);
   }
 
   // Send permission prompt to mobile (sensitive — encrypted if E2EE active)

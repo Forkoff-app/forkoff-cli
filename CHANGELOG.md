@@ -6,6 +6,28 @@ Each release is tagged `v<version>` in git and published to npm.
 
 ## [Unreleased]
 
+### Added
+- Replies stream to the phone as Claude writes them (needs the matching app update; older apps keep using transcripts).
+- Stop a running turn from the phone and keep the session usable.
+- Claude's own questions reach the phone and can be answered there.
+- End-to-end harness: the real CLI, a simulated phone with real encryption, and a scripted or live Claude.
+
+### Changed
+- One Claude process per session instead of a restart for every message. Idle sessions close after 10 minutes and resume on the next message.
+- Approvals stay open when the phone disconnects and are sent again when it returns. They were denied before.
+- Permission requests go through Claude's own protocol instead of hooks and temporary files.
+
+### Fixed
+- Sessions started from the phone keep API key, Bedrock, Google Cloud and proxy settings.
+- Approvals from different sessions no longer mix when the phone reconnects.
+
+### Security
+- Shell auto-approve patterns no longer match chained commands such as `npm test && rm -rf ~`.
+- Tools in sessions nobody took over are no longer approved automatically.
+
+### Removed
+- `forkoff tools --install-hooks`. It wrote hooks Claude Code does not accept. `--uninstall-hooks` still cleans up old ones.
+
 ## [1.2.0] - 2026-09-10
 
 ### Added
