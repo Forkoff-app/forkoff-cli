@@ -1,5 +1,6 @@
 import { io, Socket } from 'socket.io-client';
 import { E2EEManager } from '../../crypto/e2eeManager';
+import { LIVE } from './claude-shim';
 
 interface Received {
   event: string;
@@ -79,7 +80,7 @@ export class Phone {
       const timer = setTimeout(() => {
         const recent = this.received.slice(-12).map((item) => `${item.event} ${JSON.stringify(item.data).slice(0, 160)}`).join('\n  ');
         reject(new Error(`Timed out waiting for ${event}. Recent events:\n  ${recent}`));
-      }, options.timeout ?? 20_000);
+      }, options.timeout ?? (LIVE ? 45_000 : 20_000));
       this.waiters.push({ matches: test, resolve: (data) => { clearTimeout(timer); resolve(data); } });
     });
   }

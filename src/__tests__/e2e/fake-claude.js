@@ -9,6 +9,23 @@ if (args.includes('--version')) {
   process.exit(0);
 }
 
+if (args[0] === 'agents') {
+  const list = path.join(os.homedir(), 'fake-agents.json');
+  console.log(fs.existsSync(list) ? fs.readFileSync(list, 'utf8') : '[]');
+  process.exit(0);
+}
+
+if (args.includes('--worktree')) {
+  const worktree = path.join(process.cwd(), '.claude', 'worktrees', 'fake-tree');
+  fs.mkdirSync(worktree, { recursive: true });
+  process.chdir(worktree);
+}
+
+const flag = (name) => args.includes(name) ? args[args.indexOf(name) + 1] : undefined;
+let model = flag('--model') ?? 'default';
+let mode = flag('--permission-mode') ?? 'default';
+const written = new Map();
+
 const resumeIndex = args.indexOf('--resume');
 const sessionId = resumeIndex >= 0 ? args[resumeIndex + 1] : randomUUID();
 const projectDir = path.join(os.homedir(), '.claude', 'projects', process.cwd().replace(/[^a-zA-Z0-9]/g, '-'));
@@ -25,8 +42,9 @@ let stuck = false;
 let working = false;
 let nextRequest = 0;
 
+let lastUserId;
 const record = (role, content, id) => fs.appendFileSync(transcript, JSON.stringify({
-  type: role, uuid: randomUUID(), sessionId, cwd: process.cwd(), timestamp: new Date().toISOString(), message: { id, role, content },
+  type: role, uuid: role === 'user' ? (lastUserId = randomUUID()) : randomUUID(), sessionId, cwd: process.cwd(), timestamp: new Date().toISOString(), message: { id, role, content },
 }) + '\n');
 
 if (resumeIndex >= 0 && !fs.existsSync(transcript)) {
@@ -62,7 +80,9 @@ async function speak(text, delay = 15) {
   record('assistant', [{ type: 'text', text: spoken }], id);
 }
 
-async function respondTo(prompt) {
+async function respondTo(content) {
+  const images = Array.isArray(content) ? content.filter((block) => block.type === 'image').length : 0;
+  const prompt = Array.isArray(content) ? content.filter((block) => block.type === 'text').map((block) => block.text).join('\n') : content;
   if (/die before saving/.test(prompt)) process.exit(3);
   record('user', prompt);
   let match;
@@ -76,12 +96,19 @@ async function respondTo(prompt) {
     await new Promise(() => undefined);
   }
   if (/emit garbage/.test(prompt)) process.stdout.write('this is not json\n');
-  if (/What number/.test(prompt)) {
+  if (/What colour/.test(prompt)) {
+    await speak(images ? 'Red' : 'no image');
+  } else if (/which model and mode/.test(prompt)) {
+    await speak(`${model} ${mode}`);
+  } else if (/What number/.test(prompt)) {
     await speak(history().match(/Remember the number (\d+)/)?.[1] ?? 'unknown');
-  } else if ((match = prompt.match(/Write tool to create (\S+) containing (\S+?)\./))) {
+  } else if ((match = prompt.match(/Write tool to create (\S+) containing (\S+?)(?:\.| in )/))) {
     const input = { file_path: path.join(process.cwd(), match[1]), content: match[2] };
     const decision = await askPermission('Write', input);
-    if (decision.behavior === 'allow') fs.writeFileSync(decision.updatedInput.file_path, decision.updatedInput.content);
+    if (decision.behavior === 'allow') {
+      fs.writeFileSync(decision.updatedInput.file_path, decision.updatedInput.content);
+      written.set(lastUserId, decision.updatedInput.file_path);
+    }
     await speak(decision.behavior === 'allow' ? 'done' : 'refused');
   } else if (/AskUserQuestion/.test(prompt)) {
     const question = 'Tea or coffee?';
@@ -96,13 +123,31 @@ async function respondTo(prompt) {
   }
 }
 
+function control(request) {
+  if (request.subtype === 'set_model') model = request.model;
+  if (request.subtype === 'set_permission_mode') mode = request.mode;
+  if (request.subtype === 'initialize') {
+    return {
+      models: [{ value: 'haiku', displayName: 'Haiku', description: 'Fast' }, { value: 'sonnet', displayName: 'Sonnet', description: 'Balanced' }],
+      commands: [{ name: 'compact', description: 'Free up context', argumentHint: '' }],
+    };
+  }
+  if (request.subtype === 'rewind_files') {
+    const file = written.get(request.user_message_id);
+    if (file) fs.rmSync(file, { force: true });
+    return { canRewind: !!file };
+  }
+  return {};
+}
+
 async function drain() {
   if (working) return;
   working = true;
   while (queue.length) {
     interrupted = false;
     emit({ type: 'system', subtype: 'init', cwd: process.cwd() });
-    await respondTo(queue.splice(0).join('\n'));
+    const batch = queue.splice(0);
+    await respondTo(batch.length === 1 ? batch[0] : batch.join('\n'));
     emit({ type: 'result', subtype: interrupted ? 'error_during_execution' : 'success', is_error: interrupted, usage: { input_tokens: 10, output_tokens: 5 } });
   }
   working = false;
@@ -129,7 +174,7 @@ process.stdin.on('data', (chunk) => {
           resolve({ behavior: 'deny' });
         });
       }
-      emit({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response: {} } });
+      emit({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response: control(message.request) } });
     }
   }
 });

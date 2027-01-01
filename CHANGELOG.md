@@ -10,6 +10,9 @@ Each release is tagged `v<version>` in git and published to npm.
 - Replies stream to the phone as Claude writes them (needs the matching app update; older apps keep using transcripts).
 - Stop a running turn from the phone and keep the session usable.
 - Claude's own questions reach the phone and can be answered there.
+- Answer approvals and questions from any Claude terminal or background session on the phone. Turn it on with `forkoff tools --install-hooks`. The terminal prompt still works, and the first answer wins.
+- A live list of every session on the machine and whether it needs you.
+- Choose the model and permission mode, see slash commands, attach images, start in a separate worktree, and undo the files a message changed.
 - A push alert when Claude needs you and the app is closed. It never says what Claude asked.
 - Approvals Claude has withdrawn disappear from the phone.
 - End-to-end harness: the real CLI, a simulated phone with real encryption, and a scripted or live Claude.
@@ -23,6 +26,7 @@ Each release is tagged `v<version>` in git and published to npm.
 - Sessions started from the phone keep API key, Bedrock, Google Cloud and proxy settings.
 - Approvals from different sessions no longer mix when the phone reconnects.
 - The machine reconnects to the relay with its current token after pairing.
+- Session folders come from Claude's own records, so names with dots or hyphens and worktrees are correct.
 - Reopening a phone-started session under its Claude ID no longer starts a second process.
 
 ### Security
@@ -30,7 +34,7 @@ Each release is tagged `v<version>` in git and published to npm.
 - Tools in sessions nobody took over are no longer approved automatically.
 
 ### Removed
-- `forkoff tools --install-hooks`. It wrote hooks Claude Code does not accept. `--uninstall-hooks` still cleans up old ones.
+- The 1.x hooks, which Claude Code did not accept. Old ones are cleaned up automatically.
 
 ## [1.2.0] - 2026-09-10
 

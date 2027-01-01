@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { claudeEnv } from '../../claude/environment';
-import { removeLegacyHooks } from '../../claude/legacy-hooks';
+import { installHook, removeHooks } from '../../claude/hooks';
 import { matchesGlob, PermissionRules } from '../../claude/permission-rules';
 import { LineParser } from '../../claude/protocol';
 import { taskProgress } from '../../claude/tool-events';
@@ -81,7 +81,7 @@ describe('claudeEnv', () => {
   });
 });
 
-describe('removeLegacyHooks', () => {
+describe('removeHooks', () => {
   const file = path.join(os.homedir(), 'legacy-settings.json');
 
   it('removes only ForkOff hooks', () => {
@@ -94,14 +94,14 @@ describe('removeLegacyHooks', () => {
         Notification: [{ matcher: '.*', hooks: ['forkoff-hook'] }],
       },
     }));
-    expect(removeLegacyHooks(file)).toBe(true);
+    expect(removeHooks(file)).toBe(true);
     expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ model: 'opus', hooks: { PreToolUse: [own, { hooks: [beside] }] } });
-    expect(removeLegacyHooks(file)).toBe(false);
+    expect(removeHooks(file)).toBe(false);
   });
 
   it('leaves unreadable files alone', () => {
     fs.writeFileSync(file, '{ broken');
-    expect(removeLegacyHooks(file)).toBe(false);
+    expect(removeHooks(file)).toBe(false);
     expect(fs.readFileSync(file, 'utf8')).toBe('{ broken');
   });
 });

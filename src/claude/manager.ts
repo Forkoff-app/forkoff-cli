@@ -1,10 +1,11 @@
 import { EventEmitter } from 'events';
 import * as os from 'os';
 import * as path from 'path';
-import { removeLegacyHooks } from './legacy-hooks';
+import { removeHooks } from './hooks';
 import { PermissionRules } from './permission-rules';
 import { UserContent } from './protocol';
-import { ClaudeSession, PermissionAnswer, PermissionPrompt, SessionOptions } from './session';
+import { ClaudeSession } from './session';
+import { PermissionAnswer, PermissionPrompt, SessionOptions, SessionSettings } from './types';
 
 const MAX_RUNNING = 20;
 const MAX_KNOWN = 200;
@@ -24,7 +25,7 @@ export class ClaudeManager extends EventEmitter {
   open(options: SessionOptions): ClaudeSession {
     const directory = resolveDirectory(options.directory);
     let session = this.find(options.id);
-    if (session && session.directory === directory) {
+    if (session?.runsIn(directory)) {
       if (session.id !== options.id) this.rename(session, options.id);
       if (session.unrestricted !== options.unrestricted) {
         void session.stop({ quiet: true });
@@ -33,7 +34,7 @@ export class ClaudeManager extends EventEmitter {
     } else {
       if (session) this.forget(session);
       void session?.stop({ quiet: true });
-      removeLegacyHooks(path.join(directory, '.claude', 'settings.local.json'));
+      removeHooks(path.join(directory, '.claude', 'settings.local.json'));
       session = new ClaudeSession({ ...options, directory }, this.rules);
       session.on('event', (name: string, payload: unknown) => this.emit(name, payload));
       this.sessions.set(options.id, session);
@@ -47,8 +48,28 @@ export class ClaudeManager extends EventEmitter {
     const session = this.find(id);
     if (!session) return false;
     if (!session.running) this.makeRoom();
-    this.sweeper ??= setInterval(() => this.sweep(), Math.min(SWEEP_MS, this.idleMs)).unref();
+    this.watchIdle();
     return session.send(content);
+  }
+
+  prepare(id: string): void {
+    const session = this.find(id);
+    if (!session || session.running) return;
+    this.makeRoom();
+    this.watchIdle();
+    session.start();
+  }
+
+  async configure(key: string, changes: Partial<SessionSettings>): Promise<void> {
+    await this.require(key).configure(changes);
+  }
+
+  async rewind(key: string, messageId: string): Promise<void> {
+    await this.require(key).rewind(messageId);
+  }
+
+  list(): ClaudeSession[] {
+    return [...this.sessions.values()];
   }
 
   async interrupt(key: string): Promise<void> {
@@ -102,6 +123,16 @@ export class ClaudeManager extends EventEmitter {
   private forget(session: ClaudeSession): void {
     this.sessions.delete(session.id);
     this.controlled.delete(session.id);
+  }
+
+  private require(key: string): ClaudeSession {
+    const session = this.find(key);
+    if (!session) throw new Error('Take over this session first.');
+    return session;
+  }
+
+  private watchIdle(): void {
+    this.sweeper ??= setInterval(() => this.sweep(), Math.min(SWEEP_MS, this.idleMs)).unref();
   }
 
   private idleSessions(): ClaudeSession[] {

@@ -148,7 +148,7 @@ const ALLOWED_ENCRYPTED_EVENTS = new Set([
   'sdk_session_history',
   'claude_abort',
   'usage_stats_request',
-  'session_release',
+  'claude_rewind', 'session_release',
 ]);
 
 // Events that carry user data and MUST be encrypted — plaintext fallback is refused.
@@ -164,7 +164,8 @@ const ENFORCED_SENSITIVE_EVENTS = new Set([
   // Claude reasoning
   'thinking_content',
   'claude_message',
-  'permission_resolved',
+  'claude_agents',
+  'claude_session_options',
   // Approval context (contains code details)
   'claude_approval_request',
   'approval_request',
@@ -804,8 +805,8 @@ export class WebSocketClient extends EventEmitter {
     this.emitSensitive('tool_activity', data, this.e2eePeerDeviceId ?? undefined);
   }
 
-  sendPermissionResolved(data: { promptIds: string[] }): void {
-    this.emitSensitive('permission_resolved', data, this.e2eePeerDeviceId ?? undefined);
+  sendSecure(event: string, data: unknown): void {
+    this.emitSensitive(event, data, this.e2eePeerDeviceId ?? undefined);
   }
 
   sendAttention(): void {

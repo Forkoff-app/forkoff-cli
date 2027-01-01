@@ -66,6 +66,8 @@ interface DeviceConfig {
   remoteAccountName: string | null;
   remoteStartedAt: string | null;
   remoteSavedEnv: Record<string, string | null> | null;
+  hookPort: number;
+  hookToken: string | null;
 }
 
 const defaultConfig: DeviceConfig = {
@@ -88,6 +90,8 @@ const defaultConfig: DeviceConfig = {
   remoteAccountName: null,
   remoteStartedAt: null,
   remoteSavedEnv: null,
+  hookPort: 47471,
+  hookToken: null,
 };
 
 class Config {
@@ -275,6 +279,19 @@ class Config {
 
   get isPaired(): boolean {
     return !!this.deviceId && !!this.pairedAt;
+  }
+
+  get hookPort(): number {
+    return this.data.hookPort;
+  }
+
+  get hookToken(): string | null {
+    return this.data.hookToken;
+  }
+
+  set hookToken(value: string | null) {
+    this.data.hookToken = value;
+    this.save();
   }
 
   get remoteGatewayUrl(): string | null {

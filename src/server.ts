@@ -65,6 +65,7 @@ export class EmbeddedRelayServer extends EventEmitter {
           methods: ['GET', 'POST'],
         },
         transports: ['websocket', 'polling'],
+        maxHttpBufferSize: 8e6,
       });
 
       // Auth middleware — only accept mobile clients

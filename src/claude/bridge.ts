@@ -2,26 +2,33 @@ import { claudeSessionDetector } from '../tools';
 import { transcriptStreamer } from '../transcript-streamer';
 import { UsageTracker } from '../usage-tracker';
 import { wsClient } from '../websocket';
+import config from '../config';
+import { toContent } from './attachments';
+import { inbox } from './inbox';
 import { claudeManager } from './manager';
-import { PermissionPrompt } from './session';
+import { TerminalPrompts } from './terminal-prompts';
+import { PermissionMode, PermissionPrompt } from './types';
 
 const TRANSCRIPT_RETRIES = 5;
 const TRANSCRIPT_RETRY_MS = 1_000;
+const PERMISSION_MODES: PermissionMode[] = ['default', 'acceptEdits', 'plan'];
+
+let terminalPrompts: TerminalPrompts | null = null;
 
 export function connectClaude(usageTracker: UsageTracker): void {
   forwardToMobile(usageTracker);
   acceptFromMobile(usageTracker);
+  void listenToTerminals();
 }
 
 export function resendPendingPrompts(): void {
-  for (const { id, prompts } of claudeManager.pendingPrompts()) {
-    wsClient.sendPendingPermissionsSync({ terminalSessionId: id, sessionKey: id, prompts });
-  }
+  const pending = [...claudeManager.pendingPrompts(), ...(terminalPrompts?.pendingPrompts() ?? [])];
+  pending.forEach(({ id, prompts }) => sendPromptList(id, prompts));
 }
 
-export async function sendToSession(id: string, message: string): Promise<void> {
+export async function sendToSession(id: string, message: string, attachments?: unknown): Promise<void> {
   try {
-    if (!await claudeManager.send(id, message)) throw new Error('Claude is not accepting input.');
+    if (!await claudeManager.send(id, toContent(message, attachments))) throw new Error('Claude is not accepting input.');
   } catch (error) {
     reportError(id, error);
   }
@@ -32,11 +39,10 @@ function forwardToMobile(usageTracker: UsageTracker): void {
   claudeManager.on('tool_activity', (data: any) => wsClient.sendToolActivity(data));
   claudeManager.on('thinking_content', (data: any) => wsClient.sendThinkingContent(data));
   claudeManager.on('task_progress', (data: any) => wsClient.sendTaskProgress(data));
-  claudeManager.on('permission_prompt', (prompt: PermissionPrompt) => {
-    wsClient.sendPermissionPrompt(prompt);
-    wsClient.sendAttention();
-  });
-  claudeManager.on('permission_resolved', (data: any) => wsClient.sendPermissionResolved(data));
+  claudeManager.on('permission_prompt', announcePrompt);
+  claudeManager.on('permissions_changed', (data: any) => sendPromptList(data.terminalSessionId, data.prompts));
+  claudeManager.on('session_options', (data: any) => wsClient.sendSecure('claude_session_options', data));
+  claudeManager.on('status_changed', () => inbox.publish());
 
   claudeManager.on('token_usage', (data: any) => {
     usageTracker.recordUsage(data.usage.inputTokens, data.usage.outputTokens);
@@ -87,7 +93,9 @@ function acceptFromMobile(usageTracker: UsageTracker): void {
         directory: known?.directory || data.directory,
         claudeSessionId: known?.sessionKey,
         unrestricted: !!data.dangerouslySkipPermissions,
+        worktree: !!data.worktree,
       });
+      claudeManager.prepare(data.terminalSessionId);
       announceReady(data.terminalSessionId, session.directory);
       resendPendingPrompts();
     } catch (error) {
@@ -105,31 +113,72 @@ function acceptFromMobile(usageTracker: UsageTracker): void {
           id,
           directory: data.directory,
           unrestricted: data.mode?.permissionMode === 'bypassPermissions',
+          worktree: !!data.worktree,
         });
         sendActive(id, data.directory);
       }
-      void sendToSession(id, data.message);
+      void sendToSession(id, data.message, data.attachments);
     } catch (error) {
       reportError(id, error);
     }
   });
 
   wsClient.on('permission_response', (data: any) => {
-    const answered = claudeManager.respond(data.promptId, {
-      decision: data.decision === 'allow' ? 'allow' : 'deny',
-      reason: data.reason,
-      answers: data.answers,
-    });
-    if (answered) return;
-    wsClient.sendPermissionResolved({ promptIds: [data.promptId] });
-    if (data.sessionKey) reportError(data.sessionKey, new Error('Claude is no longer waiting for this approval.'));
+    const answer = { decision: data.decision === 'allow' ? 'allow' as const : 'deny' as const, reason: data.reason, answers: data.answers };
+    if (claudeManager.respond(data.promptId, answer) || terminalPrompts?.respond(data.promptId, answer)) return;
+    if (!data.sessionKey) return;
+    const open = claudeManager.pendingPrompts().find(({ id }) => id === data.sessionKey)?.prompts;
+    sendPromptList(data.sessionKey, open ?? terminalPrompts?.promptsFor(data.sessionKey) ?? []);
+    reportError(data.sessionKey, new Error('Claude is no longer waiting for this approval.'));
   });
   wsClient.on('permission_rules_sync', (data: any) => claudeManager.updateRules(data.rules));
-  wsClient.on('claude_abort', (data: any) => {
-    claudeManager.interrupt(data.sessionKey).catch((error) => reportError(data.sessionKey, error));
-  });
+  wsClient.on('claude_abort', (data: any) => attempt(data.sessionKey, () => claudeManager.interrupt(data.sessionKey)));
+  wsClient.on('session_settings_update', (data: any) => attempt(data.sessionKey, () => claudeManager.configure(data.sessionKey, {
+    model: typeof data.model === 'string' ? data.model : undefined,
+    permissionMode: PERMISSION_MODES.find((mode) => mode === data.permissionMode),
+  })));
+  wsClient.on('claude_rewind', (data: any) => attempt(data.sessionKey, async () => {
+    await claudeManager.rewind(data.sessionKey, data.messageId);
+    wsClient.sendClaudeSessionEvent({ sessionKey: data.sessionKey, event: { type: 'rewound' } });
+  }));
   wsClient.on('session_release', (data: any) => claudeManager.release(data.sessionKey));
-  wsClient.on('e2ee_established', resendPendingPrompts);
+  wsClient.on('e2ee_established', () => {
+    resendPendingPrompts();
+    inbox.start();
+  });
+  wsClient.on('disconnected', () => inbox.stop());
+}
+
+async function listenToTerminals(): Promise<void> {
+  if (!config.hookToken) return;
+  const prompts = new TerminalPrompts(config.hookToken, (id) => claudeManager.has(id));
+  prompts.on('prompt', (prompt: PermissionPrompt) => {
+    announcePrompt(prompt);
+    void inbox.refresh();
+  });
+  prompts.on('withdrawn', (sessionKey: string) => {
+    sendPromptList(sessionKey, prompts.promptsFor(sessionKey));
+    void inbox.refresh();
+  });
+  try {
+    await prompts.start(config.hookPort);
+    terminalPrompts = prompts;
+  } catch (error) {
+    console.error(`[Claude] Terminal approvals are unavailable: ${(error as Error).message}`);
+  }
+}
+
+function announcePrompt(prompt: PermissionPrompt): void {
+  wsClient.sendPermissionPrompt(prompt);
+  wsClient.sendAttention();
+}
+
+function sendPromptList(id: string, prompts: PermissionPrompt[]): void {
+  wsClient.sendPendingPermissionsSync({ terminalSessionId: id, sessionKey: id, prompts });
+}
+
+function attempt(sessionKey: string, action: () => Promise<void>): void {
+  action().catch((error) => reportError(sessionKey, error));
 }
 
 function announceReady(id: string, directory: string): void {

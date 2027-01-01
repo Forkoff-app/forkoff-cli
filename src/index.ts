@@ -10,7 +10,7 @@ import { terminalManager } from './terminal';
 import { approvalManager } from './approval';
 import { toolDetector, claudeSessionDetector } from './tools';
 import { connectClaude, sendToSession } from './claude/bridge';
-import { removeLegacyHooks } from './claude/legacy-hooks';
+import { installHook, removeHooks } from './claude/hooks';
 import { claudeManager } from './claude/manager';
 import { transcriptStreamer } from './transcript-streamer';
 import { setQuiet, setDebug, closeDebugLog, cleanupOldLogs, getLogFilePath, createSpinner } from './logger';
@@ -401,15 +401,25 @@ program
   .command('tools')
   .description('Detect and manage AI coding tools')
   .option('-d, --detect', 'Detect installed AI tools')
-  .option('-u, --uninstall-hooks', 'Remove hooks left by ForkOff 1.x')
+  .option('-i, --install-hooks', 'Answer Claude sessions in any terminal from your phone')
+  .option('-u, --uninstall-hooks', 'Stop relaying terminal sessions')
   .option('-w, --watch', 'Watch tool status changes')
   .action(async (options) => {
+    if (options.installHooks) {
+      config.hookToken ??= crypto.randomBytes(32).toString('hex');
+      installHook(config.hookPort, config.hookToken);
+      console.log(chalk.green('Approval requests from any Claude terminal will now reach your phone.'));
+      console.log(chalk.dim('Restart "forkoff connect" to start listening. The terminal prompt still works; the first answer wins.'));
+      return;
+    }
+
     if (options.uninstallHooks) {
       const spinner = createSpinner('Removing Claude Code hooks...').start();
       try {
-        removeLegacyHooks()
+        removeHooks()
           ? spinner.succeed('Claude Code hooks removed!')
           : spinner.info('No ForkOff hooks found');
+        config.hookToken = null;
       } catch (error: any) {
         spinner.fail('Failed to remove hooks');
         console.error(chalk.red(error.message));

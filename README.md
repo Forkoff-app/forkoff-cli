@@ -76,7 +76,7 @@ Keep this running to stream sessions to your phone in real-time.
 | `forkoff disconnect` | Disconnect and unpair device |
 | `forkoff config` | View/modify configuration |
 | `forkoff startup` | Manage automatic startup on login |
-| `forkoff tools` | Detect AI tools, remove old hooks |
+| `forkoff tools` | Detect AI tools, relay terminal approvals |
 | `forkoff logs` | List, view, or clean debug logs |
 | `forkoff remote` | Route Claude Code through your self-hosted gateway |
 
@@ -93,7 +93,8 @@ forkoff config --reset           # Reset to defaults
 
 ```bash
 forkoff tools --detect           # Detect installed AI tools
-forkoff tools --uninstall-hooks  # Remove hooks left by ForkOff 1.x
+forkoff tools --install-hooks    # Answer Claude sessions in any terminal from your phone
+forkoff tools --uninstall-hooks  # Stop relaying terminal sessions
 forkoff tools --watch            # Watch tool status changes
 ```
 
