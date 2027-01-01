@@ -24,6 +24,7 @@ export interface EmbeddedServerOptions {
   deviceName: string;
   isPaired: (phoneId: string) => boolean;
   onPaired: (phoneId: string) => void;
+  onUnpaired: (phoneId: string) => void;
 }
 
 const MAX_WRONG_CODES = 5;
@@ -121,6 +122,13 @@ export class EmbeddedRelayServer extends EventEmitter {
             console.log(`[Server] Pairing rejected — invalid code`);
             socket.emit('pair_device_reject', { reason: 'Invalid pairing code' });
           }
+        });
+
+        socket.on('unpair_device', () => {
+          if (this.mobileSocket !== socket) return;
+          this.mobileSocket = null;
+          this.options.onUnpaired(devId);
+          this.emit('mobile_disconnected', { deviceId: devId, reason: 'unpaired' });
         });
 
         // Forward all mobile events → internal EventEmitter

@@ -31,6 +31,7 @@ Each release is tagged `v<version>` in git and published to npm.
 - Messages sent just after the computer reconnects to the relay are no longer lost.
 - `forkoff pair` reports success only after the phone has confirmed the whole code.
 - When the phone unpairs this computer, the CLI says so and stops, instead of waiting forever.
+- `forkoff pair` stops and says so when its code has expired.
 - "Don't ask again" works for PowerShell commands that are exactly the same.
 - Transcript lines read while Claude was still writing them reach the phone.
 - A cut-off terminal approval request no longer stops the CLI.

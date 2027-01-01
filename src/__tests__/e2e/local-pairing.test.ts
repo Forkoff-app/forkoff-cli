@@ -55,6 +55,17 @@ jest.setTimeout(60_000);
     expect(cli.output).not.toContain('paired successfully');
   });
 
+  it('stops and forgets the phone when it unpairs', async () => {
+    const phone = await connect('leaving-phone');
+    await phone.pair(cli.pairingCode);
+    await cli.online();
+    expect(cli.savedConfig().pairedPhones).toEqual(['leaving-phone']);
+    phone.sendRaw('unpair_device', { deviceId: cli.deviceId });
+    await cli.exited();
+    expect(cli.output).toContain('no longer paired with a phone');
+    expect(cli.savedConfig()).toMatchObject({ pairedPhones: [], pairedAt: null });
+  });
+
   it('offers models and counts new sessions however they are started', async () => {
     const phone = await connect('counting-phone');
     await phone.pair(cli.pairingCode);

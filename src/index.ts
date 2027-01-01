@@ -161,7 +161,7 @@ program
       } else {
         // Cloud mode (default): connect to cloud relay as a client
         config.relayMode = 'cloud';
-        await wsClient.connectToRelay(config.wsUrl, pairingCode);
+        await wsClient.connectToRelay(config.wsUrl, true);
 
         // Register pairing code with the relay
         wsClient.setPairingCode(pairingCode, secret);

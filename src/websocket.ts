@@ -232,6 +232,7 @@ export class WebSocketClient extends EventEmitter {
   private static readonly SENSITIVE_QUEUE_TTL_MS = 120_000; // 2 minutes max wait
   private static readonly MAX_PENDING_SENSITIVE = 200;
   private usageTracker: UsageTracker | null = null;
+  private pairing = false;
 
   // Unique session ID for this CLI connection
   get sessionId(): string {
@@ -255,6 +256,7 @@ export class WebSocketClient extends EventEmitter {
       deviceName: config.deviceName,
       isPaired: (phoneId) => config.pairedPhones.includes(phoneId),
       onPaired: (phoneId) => { config.pairedPhones = [...new Set([...config.pairedPhones, phoneId])]; },
+      onUnpaired: (phoneId) => { config.pairedPhones = config.pairedPhones.filter((id) => id !== phoneId); },
     });
 
     await (this.server as EmbeddedRelayServer).start();
@@ -262,19 +264,19 @@ export class WebSocketClient extends EventEmitter {
   }
 
   /** Connect to a cloud relay as a Socket.io client (instead of running a local server) */
-  async connectToRelay(url: string, pairingCode?: string): Promise<void> {
+  async connectToRelay(url: string, pairing = false): Promise<void> {
     const deviceId = config.deviceId;
     if (!deviceId) {
       throw new Error('Device not registered');
     }
 
     this.isCloudRelay = true;
+    this.pairing = pairing;
     const cloudClient = new CloudRelayClient({
       url,
       deviceId,
       deviceName: config.deviceName,
       relayToken: config.relayToken,
-      pairingCode,
       onRefused: (message) => this.emit('refused', message),
     });
 
@@ -287,7 +289,7 @@ export class WebSocketClient extends EventEmitter {
 
   private reportUnpaired(): void {
     config.pairedAt = null;
-    this.emit('refused', 'This computer is no longer paired with a phone. Run "forkoff pair".');
+    if (!this.pairing) this.emit('refused', 'This computer is no longer paired with a phone. Run "forkoff pair".');
   }
 
   /** Wire up event forwarding from the transport (shared between startServer and connectToRelay) */
@@ -344,9 +346,11 @@ export class WebSocketClient extends EventEmitter {
       this.stopHeartbeat();
       if (data.reason === 'unpaired') {
         if (data.deviceId) this.e2eeManager?.forgetPeer(data.deviceId);
-        this.reportUnpaired();
+        if (this.isCloudRelay || !config.pairedPhones.length) this.reportUnpaired();
       }
     });
+
+    this.server.on('pair_device', () => { this.pairing = false; });
 
     for (const event of PASSTHROUGH_EVENTS) {
       this.server.on(event, (data: any) => {
@@ -460,7 +464,11 @@ export class WebSocketClient extends EventEmitter {
   /** Set pairing code on the transport for validation */
   setPairingCode(code: string, secret: string): void {
     this.e2eeManager?.setPairingSecret(secret);
-    setTimeout(() => this.e2eeManager?.setPairingSecret(null), PAIRING_TTL_MS).unref();
+    this.pairing = true;
+    setTimeout(() => {
+      this.e2eeManager?.setPairingSecret(null);
+      if (this.pairing) this.emit('refused', 'The pairing code has expired. Run "forkoff pair" again.');
+    }, PAIRING_TTL_MS).unref();
     this.server?.setPairingCode(code);
   }
 

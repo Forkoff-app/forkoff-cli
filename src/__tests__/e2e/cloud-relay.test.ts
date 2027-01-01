@@ -24,8 +24,8 @@ const backend = process.env.FORKOFF_BACKEND_DIR;
     phone.send('user_message', { sessionKey: id, message: `Use the Write tool to create ${name} containing yes. Then reply with exactly: done` }, machine.deviceId);
     return phone.waitFor('permission_prompt', (data) => data.terminalSessionId === id, { from });
   };
-  const until = async (ready: () => boolean, description: string) => {
-    const deadline = Date.now() + 15_000;
+  const until = async (ready: () => boolean, description: string, limit = 15_000) => {
+    const deadline = Date.now() + limit;
     while (!ready()) {
       if (Date.now() > deadline) throw new Error(`Gave up waiting for ${description}`);
       await new Promise((resolve) => setTimeout(resolve, 50));
@@ -36,7 +36,7 @@ const backend = process.env.FORKOFF_BACKEND_DIR;
     relay = spawn(process.execPath, ['-r', 'ts-node/register/transpile-only', 'test/relay-server.ts'], { cwd: backend, stdio: ['ignore', 'pipe', 'pipe'] });
     relay.stdout!.on('data', (data) => { relayOutput += data; });
     relay.stderr!.on('data', (data) => { relayOutput += data; });
-    await until(() => relayOutput.includes('RELAY_URL='), `the relay:\n${relayOutput}`);
+    await until(() => relayOutput.includes('RELAY_URL='), `the relay:\n${relayOutput}`, 45_000);
     const url = relayOutput.match(/RELAY_URL=(\S+)/)![1];
     await Promise.all(machines.map((machine) => machine.start({}, url)));
     phone = await Phone.create(`e2e-phone-${process.pid}`, url, machines[0].deviceId);
@@ -99,6 +99,17 @@ const backend = process.env.FORKOFF_BACKEND_DIR;
     await phone.pair(machine.pairingCode);
     await machine.online();
     await phone.waitFor('claude_agents', (data) => data.from === machine.deviceId, { from });
+  });
+
+  it('keeps an open code usable when the phone unpairs first', async () => {
+    const [machine] = machines;
+    const saved = machine.savedConfig();
+    await machine.stop(true);
+    await machine.start({}, machine.url, saved);
+    phone.sendRaw('unpair_device', { deviceId: machine.deviceId });
+    await until(() => machine.savedConfig().pairedAt === null, 'the computer to notice');
+    await phone.pair(machine.pairingCode);
+    await machine.online();
   });
 
   it('pairs a computer whose saved token the relay has never seen', async () => {

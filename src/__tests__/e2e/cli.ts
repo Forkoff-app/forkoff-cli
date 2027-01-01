@@ -71,11 +71,12 @@ export class CliUnderTest {
     return new Promise((resolve) => { this.proc!.exitCode === null ? this.proc!.once('close', () => resolve()) : resolve(); });
   }
 
-  async stop(): Promise<void> {
+  async stop(keepHome = false): Promise<void> {
     const proc = this.proc;
     if (proc && proc.exitCode === null) {
       await new Promise((resolve) => { proc.once('close', resolve); process.platform === 'win32' ? killTree(proc) : proc.kill('SIGINT'); });
     }
+    if (keepHome) return;
     fs.rmSync(this.home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     if (LIVE) fs.rmSync(liveTranscripts(this.project), { recursive: true, force: true });
   }

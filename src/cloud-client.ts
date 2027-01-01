@@ -28,7 +28,6 @@ export interface CloudRelayOptions {
   deviceId: string;
   deviceName: string;
   relayToken?: string | null;
-  pairingCode?: string;
   onRefused?: (message: string) => void;
 }
 
@@ -47,7 +46,6 @@ export class CloudRelayClient extends EventEmitter {
     this.deviceId = options.deviceId;
     this.deviceName = options.deviceName;
     this.relayToken = options.relayToken ?? null;
-    this.currentPairingCode = options.pairingCode ?? null;
   }
 
   /** Set the pairing code — will be registered with the relay on connect */
@@ -120,9 +118,7 @@ export class CloudRelayClient extends EventEmitter {
         else setTimeout(() => this.socket?.connect(), RETRY_MS).unref();
       });
 
-      this.socket.on('not_paired', () => {
-        if (!this.currentPairingCode) this.emit('unpaired');
-      });
+      this.socket.on('not_paired', () => this.emit('unpaired'));
 
       // Handle cloud pairing flow: relay sends pair_device when mobile enters our code
       this.socket.on('pair_device', (data: any) => {
