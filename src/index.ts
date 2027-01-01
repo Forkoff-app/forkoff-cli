@@ -161,7 +161,7 @@ program
       } else {
         // Cloud mode (default): connect to cloud relay as a client
         config.relayMode = 'cloud';
-        await wsClient.connectToRelay(config.wsUrl);
+        await wsClient.connectToRelay(config.wsUrl, pairingCode);
 
         // Register pairing code with the relay
         wsClient.setPairingCode(pairingCode, secret);
@@ -254,7 +254,7 @@ program
       }
     }
 
-    exitWhenRefused(() => { config.pairedAt = null; });
+    exitWhenRefused();
 
     // Determine relay mode: explicit flag > saved config
     const useLocal = options.local || config.relayMode === 'local';
@@ -958,7 +958,7 @@ async function startConnection(): Promise<void> {
 
     wsClient.on('disconnected', (reason) => {
       console.log(chalk.yellow(`\nMobile disconnected: ${reason}`));
-      console.log(chalk.dim('Waiting for mobile to reconnect...'));
+      if (reason !== 'unpaired') console.log(chalk.dim('Waiting for mobile to reconnect...'));
     });
 
     wsClient.on('error', (error) => {
@@ -1005,11 +1005,8 @@ async function finishPairing(proven: Promise<void>): Promise<void> {
   }
 }
 
-function exitWhenRefused(before?: () => void): void {
-  wsClient.once('refused', (message: string) => {
-    before?.();
-    void quit(message);
-  });
+function exitWhenRefused(): void {
+  wsClient.once('refused', (message: string) => void quit(message));
 }
 
 async function quit(message: string): Promise<void> {

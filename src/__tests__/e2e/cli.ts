@@ -16,7 +16,7 @@ export class CliUnderTest {
   output = '';
   private proc: ChildProcess | null = null;
 
-  async start(extraEnv: NodeJS.ProcessEnv = {}, relayUrl?: string): Promise<void> {
+  async start(extraEnv: NodeJS.ProcessEnv = {}, relayUrl?: string, saved: Record<string, unknown> = {}): Promise<void> {
     this.output = '';
     const port = await freePort();
     this.url = relayUrl ?? `http://127.0.0.1:${port}`;
@@ -28,6 +28,7 @@ export class CliUnderTest {
     fs.writeFileSync(path.join(configDir, 'config.json'), JSON.stringify({
       deviceId: this.deviceId,
       startupEnabled: false,
+      ...saved,
       ...(relayUrl ? { relayMode: 'cloud', wsUrl: relayUrl } : { relayMode: 'local', relayPort: port }),
     }));
 
@@ -54,6 +55,11 @@ export class CliUnderTest {
 
   online(): Promise<void> {
     return this.until(() => this.output.includes('Device is now online'), 'the CLI to come online');
+  }
+
+  savedConfig(): Record<string, unknown> {
+    const configDir = process.platform === 'win32' ? path.join(this.home, 'AppData', 'forkoff-cli') : path.join(this.home, '.config', 'forkoff-cli');
+    return JSON.parse(fs.readFileSync(path.join(configDir, 'config.json'), 'utf8'));
   }
 
   runs(): Array<{ pid: number; args: string[]; env: string[] }> {

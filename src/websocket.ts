@@ -262,7 +262,7 @@ export class WebSocketClient extends EventEmitter {
   }
 
   /** Connect to a cloud relay as a Socket.io client (instead of running a local server) */
-  async connectToRelay(url: string): Promise<void> {
+  async connectToRelay(url: string, pairingCode?: string): Promise<void> {
     const deviceId = config.deviceId;
     if (!deviceId) {
       throw new Error('Device not registered');
@@ -274,12 +274,20 @@ export class WebSocketClient extends EventEmitter {
       deviceId,
       deviceName: config.deviceName,
       relayToken: config.relayToken,
+      pairingCode,
       onRefused: (message) => this.emit('refused', message),
     });
+
+    cloudClient.on('unpaired', () => this.reportUnpaired());
 
     this.server = cloudClient;
     await cloudClient.start();
     this.wireUpTransportEvents();
+  }
+
+  private reportUnpaired(): void {
+    config.pairedAt = null;
+    this.emit('refused', 'This computer is no longer paired with a phone. Run "forkoff pair".');
   }
 
   /** Wire up event forwarding from the transport (shared between startServer and connectToRelay) */
@@ -332,9 +340,12 @@ export class WebSocketClient extends EventEmitter {
         this._keyExchangeDebounceTimer = null;
       }
       this._keyExchangePending = false;
-      if (data.reason === 'unpaired' && data.deviceId) this.e2eeManager?.forgetPeer(data.deviceId);
       this.emit('disconnected', data.reason);
       this.stopHeartbeat();
+      if (data.reason === 'unpaired') {
+        if (data.deviceId) this.e2eeManager?.forgetPeer(data.deviceId);
+        this.reportUnpaired();
+      }
     });
 
     for (const event of PASSTHROUGH_EVENTS) {

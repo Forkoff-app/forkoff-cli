@@ -28,6 +28,7 @@ export interface CloudRelayOptions {
   deviceId: string;
   deviceName: string;
   relayToken?: string | null;
+  pairingCode?: string;
   onRefused?: (message: string) => void;
 }
 
@@ -46,6 +47,7 @@ export class CloudRelayClient extends EventEmitter {
     this.deviceId = options.deviceId;
     this.deviceName = options.deviceName;
     this.relayToken = options.relayToken ?? null;
+    this.currentPairingCode = options.pairingCode ?? null;
   }
 
   /** Set the pairing code — will be registered with the relay on connect */
@@ -119,7 +121,7 @@ export class CloudRelayClient extends EventEmitter {
       });
 
       this.socket.on('not_paired', () => {
-        if (!this.currentPairingCode) this.options.onRefused?.('This computer is no longer paired with a phone. Run "forkoff pair".');
+        if (!this.currentPairingCode) this.emit('unpaired');
       });
 
       // Handle cloud pairing flow: relay sends pair_device when mobile enters our code

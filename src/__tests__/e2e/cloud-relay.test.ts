@@ -83,4 +83,29 @@ const backend = process.env.FORKOFF_BACKEND_DIR;
     await phone.waitFor('token_usage', (data) => data.terminalSessionId === 'away', { from });
     expect(fs.existsSync(path.join(machine.project, 'away.txt'))).toBe(true);
   });
+
+  it('stops when the phone unpairs it and pairs again with the old token still saved', async () => {
+    const [machine] = machines;
+    const from = phone.received.length;
+    const before = machine.output.length;
+    phone.sendRaw('unpair_device', { deviceId: machine.deviceId });
+    await machine.exited();
+    expect(machine.output.slice(before)).toContain('no longer paired with a phone');
+    expect(machine.output.slice(before)).not.toContain('Waiting for mobile to reconnect');
+
+    const saved = machine.savedConfig();
+    expect(saved.relayToken).toBeTruthy();
+    await machine.start({}, machine.url, saved);
+    await phone.pair(machine.pairingCode);
+    await machine.online();
+    await phone.waitFor('claude_agents', (data) => data.from === machine.deviceId, { from });
+  });
+
+  it('pairs a computer whose saved token the relay has never seen', async () => {
+    const machine = new CliUnderTest();
+    machines.push(machine);
+    await machine.start({}, machines[0].url, { relayToken: 'from-version-1', pairedAt: new Date().toISOString() });
+    await phone.pair(machine.pairingCode);
+    await machine.online();
+  });
 });
