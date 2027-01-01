@@ -58,6 +58,7 @@ interface DeviceConfig {
   startupEnabled: boolean | null;
   startupBinaryPath: string | null;
   relayMode: 'cloud' | 'local';
+  pairedPhones: string[];
   relayToken: string | null;
   pairId: string | null;
   remoteGatewayUrl: string | null;
@@ -82,6 +83,7 @@ const defaultConfig: DeviceConfig = {
   startupEnabled: true,
   startupBinaryPath: null,
   relayMode: 'cloud',
+  pairedPhones: [],
   relayToken: null,
   pairId: null,
   remoteGatewayUrl: null,
@@ -247,6 +249,15 @@ class Config {
 
   set relayPort(value: number) {
     this.data.relayPort = value;
+    this.save();
+  }
+
+  get pairedPhones(): string[] {
+    return this.data.pairedPhones;
+  }
+
+  set pairedPhones(value: string[]) {
+    this.data.pairedPhones = value;
     this.save();
   }
 

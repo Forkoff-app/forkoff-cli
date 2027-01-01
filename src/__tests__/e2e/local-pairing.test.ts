@@ -1,0 +1,56 @@
+import { CliUnderTest } from './cli';
+import { LIVE } from './claude-shim';
+import { Phone } from './phone';
+
+jest.mock('keytar', () => ({ getPassword: async () => null, setPassword: async () => undefined, deletePassword: async () => true }));
+jest.setTimeout(60_000);
+
+(LIVE ? describe.skip : describe)('local pairing', () => {
+  const cli = new CliUnderTest();
+  const phones: Phone[] = [];
+  const connect = async (id: string, secured = false) => {
+    const phone = await Phone.create(id, cli.url, cli.deviceId);
+    phones.push(phone);
+    await phone.connect({ secured });
+    return phone;
+  };
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 2_500));
+
+  beforeEach(() => cli.start());
+  afterEach(async () => {
+    phones.splice(0).forEach((phone) => phone.disconnect());
+    await cli.stop();
+  });
+
+  it('ignores a phone that never sent the code, then pairs the right one', async () => {
+    const stranger = await connect('stranger-phone');
+    for (const event of ['encrypted_key_exchange_init', 'encrypted_key_exchange_ack', 'encrypted_message']) {
+      stranger.sendRaw(event, null);
+      stranger.sendRaw(event, {});
+    }
+    stranger.sendRaw('user_message', { sessionKey: 's', message: 'hello', directory: cli.project });
+    await settle();
+    expect(stranger.received).toEqual([]);
+
+    const phone = await connect('owner-phone');
+    await phone.pair(cli.pairingCode);
+    phone.sendRaw('encrypted_message', null);
+    phone.sendRaw('user_message', { sessionKey: 's', message: 'plaintext', directory: cli.project });
+    await settle();
+    expect(cli.runs()).toEqual([]);
+
+    await connect('another-stranger');
+    phone.send('claude_resume_session', { sessionKey: 'mine', terminalSessionId: 'mine', directory: cli.project });
+    await phone.waitFor('claude_session_event', (data) => data.sessionKey === 'mine' && data.event.type === 'ready');
+    phone.disconnect();
+    await phone.connect();
+  });
+
+  it('stops accepting the code after five wrong guesses', async () => {
+    const guesser = await connect('guessing-phone');
+    for (let guess = 0; guess < 5; guess++) guesser.sendRaw('pair_device', { pairingCode: `WRONG${guess}` });
+    guesser.sendRaw('pair_device', { pairingCode: cli.pairingCode });
+    await settle();
+    expect(guesser.received.map(({ event }) => event)).toEqual(Array(6).fill('plaintext:pair_device_reject'));
+  });
+});

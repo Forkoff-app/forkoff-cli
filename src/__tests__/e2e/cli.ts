@@ -15,7 +15,7 @@ export class CliUnderTest {
   output = '';
   private proc: ChildProcess | null = null;
 
-  async start(extraEnv: NodeJS.ProcessEnv = {}, relayUrl?: string): Promise<void> {
+  async start(extraEnv: NodeJS.ProcessEnv = {}, relayUrl?: string, pairedPhones?: string[]): Promise<void> {
     const port = await freePort();
     this.url = relayUrl ?? `http://127.0.0.1:${port}`;
     const appData = path.join(this.home, 'AppData');
@@ -26,7 +26,7 @@ export class CliUnderTest {
     fs.writeFileSync(path.join(configDir, 'config.json'), JSON.stringify({
       deviceId: this.deviceId,
       startupEnabled: false,
-      ...(relayUrl ? { relayMode: 'cloud', wsUrl: relayUrl } : { relayMode: 'local', relayPort: port, pairedAt: new Date().toISOString() }),
+      ...(relayUrl ? { relayMode: 'cloud', wsUrl: relayUrl } : { relayMode: 'local', relayPort: port, ...(pairedPhones && { pairedPhones, pairedAt: new Date().toISOString() }) }),
     }));
 
     const bin = installClaude(path.join(this.home, 'bin'));
@@ -35,7 +35,7 @@ export class CliUnderTest {
     this.proc = spawn(process.execPath, [
       '-r', 'ts-node/register/transpile-only',
       '-r', path.join(__dirname, 'keytar-stub.js'),
-      path.join(ROOT, 'src', 'index.ts'), ...(relayUrl ? ['pair'] : ['connect', '--local']),
+      path.join(ROOT, 'src', 'index.ts'), ...(relayUrl ? ['pair'] : [pairedPhones ? 'connect' : 'pair', '--local']),
     ], {
       cwd: ROOT,
       env: { ...inherited, HOME: this.home, USERPROFILE: this.home, APPDATA: appData, [pathKey]: bin + path.delimiter + inherited[pathKey], ...extraEnv },
@@ -43,7 +43,7 @@ export class CliUnderTest {
     });
     this.proc.stdout!.on('data', (data) => { this.output += data; });
     this.proc.stderr!.on('data', (data) => { this.output += data; });
-    if (relayUrl) await this.until(() => this.output.includes('Waiting for mobile app'), 'a pairing code');
+    if (!pairedPhones) await this.until(() => this.output.includes('Waiting for mobile app'), 'a pairing code');
     else await this.online();
   }
 

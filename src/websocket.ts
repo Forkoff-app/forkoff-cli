@@ -193,18 +193,6 @@ const ENFORCED_SENSITIVE_EVENTS = new Set([
   'session_loading',
 ]);
 
-// SECURITY: Inbound events from mobile that MUST arrive via E2EE decryption when active.
-// Plaintext versions are dropped when E2EE session is established with mobile peer.
-const ENFORCED_INBOUND_EVENTS = new Set([
-  'terminal_command', 'user_message', 'read_file', 'directory_list',
-  'tab_complete', 'permission_response', 'claude_approval_response',
-  'approval_response', 'rpc_response', 'terminal_create',
-  'sdk_session_history', 'claude_abort', 'claude_start_session',
-  'claude_resume_session', 'transcript_fetch', 'transcript_subscribe',
-  'permission_rules_sync',
-  'usage_stats_request',
-]);
-
 interface PendingSensitiveMessage {
   event: string;
   data: any;
@@ -212,17 +200,6 @@ interface PendingSensitiveMessage {
   queuedAt: number;
 }
 
-/** Events forwarded from server that need plaintext-drop checking */
-const PLAINTEXT_DROP_EVENTS = [
-  'terminal_create', 'terminal_command', 'approval_response',
-  'user_message', 'claude_resume_session', 'claude_start_session',
-  'directory_list', 'transcript_fetch', 'transcript_subscribe',
-  'read_file', 'claude_approval_response', 'permission_response',
-  'permission_rules_sync', 'claude_abort', 'tab_complete',
-  'usage_stats_request', 'sdk_session_history', 'session_release',
-];
-
-/** Events forwarded from server that do NOT need plaintext-drop checking */
 const PASSTHROUGH_EVENTS = [
   'transcript_unsubscribe', 'claude_sessions_request', 'pair_device',
 ];
@@ -245,6 +222,7 @@ export class WebSocketClient extends EventEmitter {
   private e2eeInitialized = false;
   // The mobile device ID learned from key exchange (used for encrypting CLI→mobile messages)
   private e2eePeerDeviceId: string | null = null;
+  private awaitingPairing = false;
   private _keyExchangePending = false;
   private _keyExchangeDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   private _keyExchangeDebounceTarget: string | null = null;
@@ -274,6 +252,8 @@ export class WebSocketClient extends EventEmitter {
       port,
       deviceId,
       deviceName: config.deviceName,
+      isPaired: (phoneId) => config.pairedPhones.includes(phoneId),
+      onPaired: (phoneId) => { config.pairedPhones = [...new Set([...config.pairedPhones, phoneId])]; },
     });
 
     await (this.server as EmbeddedRelayServer).start();
@@ -364,18 +344,6 @@ export class WebSocketClient extends EventEmitter {
       this.stopHeartbeat();
     });
 
-    // Forward events that need plaintext-drop check
-    for (const event of PLAINTEXT_DROP_EVENTS) {
-      this.server.on(event, (data: any) => {
-        if (this.shouldDropPlaintextInbound()) return;
-        if (process.env.DEBUG) {
-          console.log(`[WS] Received ${event}`);
-        }
-        this.emit(event, data);
-      });
-    }
-
-    // Forward events that pass through without plaintext-drop check
     for (const event of PASSTHROUGH_EVENTS) {
       this.server.on(event, (data: any) => {
         if (process.env.DEBUG) {
@@ -388,7 +356,8 @@ export class WebSocketClient extends EventEmitter {
     // On successful pairing, reset TOFU trust
     this.server.on('pair_device', (data: any) => {
       const mobileDeviceId = data.mobileDeviceId;
-      if (mobileDeviceId && this.e2eeManager) {
+      if (this.awaitingPairing && mobileDeviceId && this.e2eeManager) {
+        this.awaitingPairing = false;
         this.e2eeManager.clearTrustOnly(mobileDeviceId);
       }
     });
@@ -494,6 +463,7 @@ export class WebSocketClient extends EventEmitter {
 
   /** Set pairing code on the transport for validation */
   setPairingCode(code: string): void {
+    this.awaitingPairing = true;
     this.server?.setPairingCode(code);
   }
 
@@ -644,13 +614,6 @@ export class WebSocketClient extends EventEmitter {
   }
 
   /** SECURITY: Check if plaintext inbound events should be dropped (E2EE active with peer) */
-  private shouldDropPlaintextInbound(): boolean {
-    // Drop plaintext events when an E2EE session is established with the peer —
-    // legitimate events should arrive as encrypted_message, not plaintext.
-    // Applies to both cloud relay and local modes.
-    return !!(this.e2eePeerDeviceId && this.e2eeManager?.hasSessionKey(this.e2eePeerDeviceId));
-  }
-
   disconnect(): void {
     this.stopHeartbeat();
     this.e2eeManager?.cleanup(false);

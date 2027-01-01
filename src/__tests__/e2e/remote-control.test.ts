@@ -76,7 +76,7 @@ describe(`phone to Claude, ${LIVE ? 'live' : 'scripted'}`, () => {
   const file = (name: string) => path.join(cli.project, name);
 
   beforeAll(async () => {
-    await cli.start({ ANTHROPIC_E2E_MARKER: '1', AWS_E2E_MARKER: '1', E2E_SECRET: '1' });
+    await cli.start({ ANTHROPIC_E2E_MARKER: '1', AWS_E2E_MARKER: '1', E2E_SECRET: '1' }, undefined, [`e2e-phone-${process.pid}`]);
     phone = await Phone.create(`e2e-phone-${process.pid}`, cli.url, cli.deviceId);
     await phone.connect();
   });

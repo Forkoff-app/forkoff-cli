@@ -60,6 +60,10 @@ export class Phone {
     await this.waitFor('secured', (id) => id === deviceId);
   }
 
+  sendRaw(event: string, data: unknown): void {
+    this.socket!.emit(event, data);
+  }
+
   registerPush(token: string): void {
     this.socket!.emit('register_push_token', { token, platform: 'ios' });
   }

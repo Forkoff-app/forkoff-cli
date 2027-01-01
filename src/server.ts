@@ -22,7 +22,12 @@ export interface EmbeddedServerOptions {
   port: number;
   deviceId: string;
   deviceName: string;
+  isPaired: (phoneId: string) => boolean;
+  onPaired: (phoneId: string) => void;
 }
+
+const MAX_WRONG_CODES = 5;
+const PAIRING_TIMEOUT_MS = 60_000;
 
 export class EmbeddedRelayServer extends EventEmitter {
   private httpServer: ReturnType<typeof createServer> | null = null;
@@ -33,8 +38,9 @@ export class EmbeddedRelayServer extends EventEmitter {
   private deviceName: string;
   /** The pairing code the CLI generated — validated in-process */
   private currentPairingCode: string | null = null;
+  private wrongCodes = 0;
 
-  constructor(options: EmbeddedServerOptions) {
+  constructor(private options: EmbeddedServerOptions) {
     super();
     this.port = options.port;
     this.deviceId = options.deviceId;
@@ -44,6 +50,7 @@ export class EmbeddedRelayServer extends EventEmitter {
   /** Set the pairing code for in-process validation */
   setPairingCode(code: string): void {
     this.currentPairingCode = code;
+    this.wrongCodes = 0;
   }
 
   /** Start the HTTP + Socket.io server */
@@ -60,10 +67,6 @@ export class EmbeddedRelayServer extends EventEmitter {
       });
 
       this.io = new Server(this.httpServer, {
-        cors: {
-          origin: '*',
-          methods: ['GET', 'POST'],
-        },
         transports: ['websocket', 'polling'],
         maxHttpBufferSize: 8e6,
       });
@@ -74,7 +77,7 @@ export class EmbeddedRelayServer extends EventEmitter {
         if (auth.clientType !== 'mobile') {
           return next(new Error('CLI only accepts mobile connections'));
         }
-        if (!auth.mobileDeviceId || auth.mobileDeviceId.length < 8) {
+        if (typeof auth.mobileDeviceId !== 'string' || auth.mobileDeviceId.length < 8) {
           return next(new Error('Invalid mobileDeviceId'));
         }
         socket.data = {
@@ -89,18 +92,20 @@ export class EmbeddedRelayServer extends EventEmitter {
         const devId = socket.data.deviceId || 'unknown';
         console.log(`[Server] Mobile connected: ${devId.length > 8 ? devId.substring(0, 8) + '...' : devId}`);
 
-        // Track the mobile socket (only one active connection)
-        if (this.mobileSocket) {
-          console.log(`[Server] Replacing existing mobile connection`);
-          this.mobileSocket.disconnect(true);
+        if (this.options.isPaired(devId)) {
+          this.admit(socket);
+        } else {
+          console.log('[Server] This phone is not paired. Run "forkoff pair --local" to pair it.');
+          const timer = setTimeout(() => { if (this.mobileSocket !== socket) socket.disconnect(true); }, PAIRING_TIMEOUT_MS);
+          socket.on('disconnect', () => clearTimeout(timer));
         }
-        this.mobileSocket = socket;
-        this.emit('mobile_connected', { deviceId: socket.data.deviceId });
 
         // Handle pairing
         socket.on('pair_device', (data: any) => {
-          if (this.currentPairingCode && data.pairingCode === this.currentPairingCode) {
+          if (this.currentPairingCode && data?.pairingCode === this.currentPairingCode) {
             console.log(`[Server] Pairing successful`);
+            this.currentPairingCode = null;
+            this.options.onPaired(devId);
             // Notify internal listeners (wsClient)
             this.emit('pair_device', { mobileDeviceId: socket.data.deviceId });
             // Send ack directly to mobile
@@ -110,7 +115,9 @@ export class EmbeddedRelayServer extends EventEmitter {
               platform: process.platform,
               mobileDeviceId: socket.data.deviceId,
             });
+            this.admit(socket);
           } else {
+            if (++this.wrongCodes >= MAX_WRONG_CODES) this.currentPairingCode = null;
             console.log(`[Server] Pairing rejected — invalid code`);
             socket.emit('pair_device_reject', { reason: 'Invalid pairing code' });
           }
@@ -119,15 +126,14 @@ export class EmbeddedRelayServer extends EventEmitter {
         // Forward all mobile events → internal EventEmitter
         for (const event of MOBILE_EVENTS) {
           socket.on(event, (data: any) => {
-            this.emit(event, data);
+            if (this.mobileSocket === socket && data && typeof data === 'object') this.emit(event, data);
           });
         }
 
         socket.on('disconnect', (reason) => {
           console.log(`[Server] Mobile disconnected: ${reason}`);
-          if (this.mobileSocket === socket) {
-            this.mobileSocket = null;
-          }
+          if (this.mobileSocket !== socket) return;
+          this.mobileSocket = null;
           this.emit('mobile_disconnected', { deviceId: socket.data.deviceId, reason });
         });
       });
@@ -145,6 +151,15 @@ export class EmbeddedRelayServer extends EventEmitter {
         resolve();
       });
     });
+  }
+
+  private admit(socket: ServerSocket): void {
+    if (this.mobileSocket && this.mobileSocket !== socket) {
+      console.log(`[Server] Replacing existing mobile connection`);
+      this.mobileSocket.disconnect(true);
+    }
+    this.mobileSocket = socket;
+    this.emit('mobile_connected', { deviceId: socket.data.deviceId });
   }
 
   /** Emit an event to the connected mobile socket */

@@ -154,7 +154,7 @@ export class CloudRelayClient extends EventEmitter {
       // Forward all mobile events → internal EventEmitter (same as EmbeddedRelayServer)
       for (const event of MOBILE_EVENTS) {
         this.socket.on(event, (data: any) => {
-          this.emit(event, data);
+          if (data && typeof data === 'object') this.emit(event, data);
         });
       }
     });

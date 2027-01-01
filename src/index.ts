@@ -294,6 +294,7 @@ program
     config.pairingCode = null;
     config.relayToken = null;
     config.pairId = null;
+    config.pairedPhones = [];
 
     console.log(chalk.green('Device disconnected and unpaired.'));
     console.log(chalk.dim('Run "forkoff pair" to pair again.'));
