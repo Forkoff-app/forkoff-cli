@@ -65,7 +65,6 @@ jest.mock('../approval', () => ({
 
 jest.mock('../tools', () => ({
   toolDetector: { detectAll: jest.fn(), watchToolStatus: jest.fn() },
-  claudeHooksManager: { canConfigure: jest.fn(), installHooks: jest.fn(), uninstallHooks: jest.fn(), isHookConfigured: jest.fn() },
   claudeSessionDetector: {
     isClaudeInstalled: jest.fn().mockReturnValue(false),
     scanSessions: jest.fn().mockReturnValue([]),
@@ -75,27 +74,9 @@ jest.mock('../tools', () => ({
     seedKnownSessions: jest.fn(),
     on: jest.fn(),
   },
-  claudeProcessManager: {
-    isClaudeSession: jest.fn(),
-    sendInput: jest.fn(),
-    registerSession: jest.fn(),
-    markTakenOver: jest.fn(),
-    isTakenOver: jest.fn(),
-    startSession: jest.fn(),
-    startAndSendMessage: jest.fn(),
-    handleApprovalResponse: jest.fn(),
-    handlePermissionResponse: jest.fn(),
-    updatePermissionRules: jest.fn(),
-    clearAllTakenOver: jest.fn(),
-    resolveAllPendingPrompts: jest.fn(),
-    cleanupAllPermissionState: jest.fn(),
-    getAllPendingPrompts: jest.fn().mockReturnValue([]),
-    on: jest.fn(),
-  },
-  PermissionIpcManager: {
-    cleanupStaleTempFiles: jest.fn(),
-  },
 }));
+
+jest.mock('../claude/bridge', () => ({ connectClaude: jest.fn() }));
 
 jest.mock('../transcript-streamer', () => ({
   transcriptStreamer: {

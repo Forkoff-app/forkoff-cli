@@ -148,7 +148,7 @@ const ALLOWED_ENCRYPTED_EVENTS = new Set([
   'sdk_session_history',
   'claude_abort',
   'usage_stats_request',
-  'session_release',
+  'claude_rewind', 'session_release',
 ]);
 
 // Events that carry user data and MUST be encrypted — plaintext fallback is refused.
@@ -163,6 +163,9 @@ const ENFORCED_SENSITIVE_EVENTS = new Set([
   'transcript_update',
   // Claude reasoning
   'thinking_content',
+  'claude_message',
+  'claude_agents',
+  'claude_session_options',
   // Approval context (contains code details)
   'claude_approval_request',
   'approval_request',
@@ -190,18 +193,6 @@ const ENFORCED_SENSITIVE_EVENTS = new Set([
   'session_loading',
 ]);
 
-// SECURITY: Inbound events from mobile that MUST arrive via E2EE decryption when active.
-// Plaintext versions are dropped when E2EE session is established with mobile peer.
-const ENFORCED_INBOUND_EVENTS = new Set([
-  'terminal_command', 'user_message', 'read_file', 'directory_list',
-  'tab_complete', 'permission_response', 'claude_approval_response',
-  'approval_response', 'rpc_response', 'terminal_create',
-  'sdk_session_history', 'claude_abort', 'claude_start_session',
-  'claude_resume_session', 'transcript_fetch', 'transcript_subscribe',
-  'permission_rules_sync',
-  'usage_stats_request',
-]);
-
 interface PendingSensitiveMessage {
   event: string;
   data: any;
@@ -209,20 +200,11 @@ interface PendingSensitiveMessage {
   queuedAt: number;
 }
 
-/** Events forwarded from server that need plaintext-drop checking */
-const PLAINTEXT_DROP_EVENTS = [
-  'terminal_create', 'terminal_command', 'approval_response',
-  'user_message', 'claude_resume_session', 'claude_start_session',
-  'directory_list', 'transcript_fetch', 'transcript_subscribe',
-  'read_file', 'claude_approval_response', 'permission_response',
-  'permission_rules_sync', 'claude_abort', 'tab_complete',
-  'usage_stats_request', 'sdk_session_history', 'session_release',
-];
-
-/** Events forwarded from server that do NOT need plaintext-drop checking */
 const PASSTHROUGH_EVENTS = [
   'transcript_unsubscribe', 'claude_sessions_request', 'pair_device',
 ];
+
+const PAIRING_TTL_MS = 10 * 60 * 1000;
 
 /** Common interface for both EmbeddedRelayServer and CloudRelayClient */
 interface RelayTransport extends EventEmitter {
@@ -250,6 +232,7 @@ export class WebSocketClient extends EventEmitter {
   private static readonly SENSITIVE_QUEUE_TTL_MS = 120_000; // 2 minutes max wait
   private static readonly MAX_PENDING_SENSITIVE = 200;
   private usageTracker: UsageTracker | null = null;
+  private pairing = false;
 
   // Unique session ID for this CLI connection
   get sessionId(): string {
@@ -271,6 +254,9 @@ export class WebSocketClient extends EventEmitter {
       port,
       deviceId,
       deviceName: config.deviceName,
+      isPaired: (phoneId) => config.pairedPhones.includes(phoneId),
+      onPaired: (phoneId) => { config.pairedPhones = [...new Set([...config.pairedPhones, phoneId])]; },
+      onUnpaired: (phoneId) => { config.pairedPhones = config.pairedPhones.filter((id) => id !== phoneId); },
     });
 
     await (this.server as EmbeddedRelayServer).start();
@@ -278,23 +264,32 @@ export class WebSocketClient extends EventEmitter {
   }
 
   /** Connect to a cloud relay as a Socket.io client (instead of running a local server) */
-  async connectToRelay(url: string): Promise<void> {
+  async connectToRelay(url: string, pairing = false): Promise<void> {
     const deviceId = config.deviceId;
     if (!deviceId) {
       throw new Error('Device not registered');
     }
 
     this.isCloudRelay = true;
+    this.pairing = pairing;
     const cloudClient = new CloudRelayClient({
       url,
       deviceId,
       deviceName: config.deviceName,
       relayToken: config.relayToken,
+      onRefused: (message) => this.emit('refused', message),
     });
+
+    cloudClient.on('unpaired', () => this.reportUnpaired());
 
     this.server = cloudClient;
     await cloudClient.start();
     this.wireUpTransportEvents();
+  }
+
+  private reportUnpaired(): void {
+    config.pairedAt = null;
+    if (!this.pairing) this.emit('refused', 'This computer is no longer paired with a phone. Run "forkoff pair".');
   }
 
   /** Wire up event forwarding from the transport (shared between startServer and connectToRelay) */
@@ -308,16 +303,7 @@ export class WebSocketClient extends EventEmitter {
       this.sendHeartbeat(); // Immediate status update — don't wait for first 30s interval
       this.startHeartbeat();
 
-      // SECURITY: Clear stale E2EE peer state on every mobile connect.
-      // Mobile sessions are in-memory only — lost on app restart/reconnect.
-      // Without this, CLI would encrypt with a restored persisted session
-      // that mobile can't decrypt, causing "No session established" errors.
-      // A fresh key exchange will re-establish the session after debounce.
-      if (this.e2eePeerDeviceId) {
-        console.log(`[E2EE] Clearing stale peer state (mobile reconnected)`);
-        this.e2eeManager?.clearSession(this.e2eePeerDeviceId);
-        this.e2eePeerDeviceId = null;
-      }
+      this.e2eePeerDeviceId = null;
 
       // Debounce E2EE key exchange initiation.
       // Relay fires multiple mobile_connected events with different IDs per connection cycle.
@@ -337,7 +323,6 @@ export class WebSocketClient extends EventEmitter {
         try {
           this._keyExchangePending = true;
           console.log(`[E2EE] Initiating key exchange with ${targetId.substring(0, 8)}...`);
-          this.e2eeManager.clearSession(targetId);
           const initPayload = this.e2eeManager.createKeyExchangeInit(targetId);
           this.server?.emitToMobile('encrypted_key_exchange_init', {
             ...initPayload,
@@ -359,20 +344,14 @@ export class WebSocketClient extends EventEmitter {
       this._keyExchangePending = false;
       this.emit('disconnected', data.reason);
       this.stopHeartbeat();
+      if (data.reason === 'unpaired') {
+        if (data.deviceId) this.e2eeManager?.forgetPeer(data.deviceId);
+        if (this.isCloudRelay || !config.pairedPhones.length) this.reportUnpaired();
+      }
     });
 
-    // Forward events that need plaintext-drop check
-    for (const event of PLAINTEXT_DROP_EVENTS) {
-      this.server.on(event, (data: any) => {
-        if (this.shouldDropPlaintextInbound()) return;
-        if (process.env.DEBUG) {
-          console.log(`[WS] Received ${event}`);
-        }
-        this.emit(event, data);
-      });
-    }
+    this.server.on('pair_device', () => { this.pairing = false; });
 
-    // Forward events that pass through without plaintext-drop check
     for (const event of PASSTHROUGH_EVENTS) {
       this.server.on(event, (data: any) => {
         if (process.env.DEBUG) {
@@ -381,14 +360,6 @@ export class WebSocketClient extends EventEmitter {
         this.emit(event, data);
       });
     }
-
-    // On successful pairing, reset TOFU trust
-    this.server.on('pair_device', (data: any) => {
-      const mobileDeviceId = data.mobileDeviceId;
-      if (mobileDeviceId && this.e2eeManager) {
-        this.e2eeManager.clearTrustOnly(mobileDeviceId);
-      }
-    });
 
     // E2EE key exchange events
     this.server.on('encrypted_key_exchange_init', (data: KeyExchangeInit) => {
@@ -420,10 +391,11 @@ export class WebSocketClient extends EventEmitter {
       if (!this.e2eeManager) return;
       try {
         console.log(`[E2EE] Received key exchange ack from ${data.senderDeviceId.substring(0, 8)}...`);
-        this.e2eeManager.handleKeyExchangeAck(data);
+        const proven = this.e2eeManager.handleKeyExchangeAck(data);
         this._keyExchangePending = false;
         this.e2eePeerDeviceId = data.senderDeviceId;
         console.log(`[E2EE] Key exchange complete — session established`);
+        if (proven) this.emit('paired');
         this.emit('e2ee_established', { peerDeviceId: data.senderDeviceId });
         this.flushSensitiveQueue();
         this.sendAllUsageStats();
@@ -490,7 +462,13 @@ export class WebSocketClient extends EventEmitter {
   }
 
   /** Set pairing code on the transport for validation */
-  setPairingCode(code: string): void {
+  setPairingCode(code: string, secret: string): void {
+    this.e2eeManager?.setPairingSecret(secret);
+    this.pairing = true;
+    setTimeout(() => {
+      this.e2eeManager?.setPairingSecret(null);
+      if (this.pairing) this.emit('refused', 'The pairing code has expired. Run "forkoff pair" again.');
+    }, PAIRING_TTL_MS).unref();
     this.server?.setPairingCode(code);
   }
 
@@ -505,17 +483,6 @@ export class WebSocketClient extends EventEmitter {
     this.e2eeManager = new E2EEManager(deviceId);
     await this.e2eeManager.initialize();
     this.e2eeInitialized = true;
-
-    // Restore any persisted sessions
-    const persisted = this.e2eeManager.listPersistedDevices();
-    for (const targetDeviceId of persisted) {
-      const restored = await this.e2eeManager.restorePersistedSession(targetDeviceId);
-      if (restored) {
-        // Restored persisted E2EE session
-      }
-    }
-
-    // E2EE initialized
   }
 
   /**
@@ -641,16 +608,9 @@ export class WebSocketClient extends EventEmitter {
   }
 
   /** SECURITY: Check if plaintext inbound events should be dropped (E2EE active with peer) */
-  private shouldDropPlaintextInbound(): boolean {
-    // Drop plaintext events when an E2EE session is established with the peer —
-    // legitimate events should arrive as encrypted_message, not plaintext.
-    // Applies to both cloud relay and local modes.
-    return !!(this.e2eePeerDeviceId && this.e2eeManager?.hasSessionKey(this.e2eePeerDeviceId));
-  }
-
   disconnect(): void {
     this.stopHeartbeat();
-    this.e2eeManager?.cleanup(false);
+    this.e2eeManager?.cleanup();
     this.e2eeManager = null;
     this.e2eeInitialized = false;
     this.e2eePeerDeviceId = null;
@@ -662,6 +622,7 @@ export class WebSocketClient extends EventEmitter {
   }
 
   private startHeartbeat(): void {
+    this.stopHeartbeat();
     this.heartbeatInterval = setInterval(() => {
       this.sendHeartbeat();
     }, 30000); // Every 30 seconds
@@ -802,6 +763,26 @@ export class WebSocketClient extends EventEmitter {
     this.emitSensitive('tool_activity', data, this.e2eePeerDeviceId ?? undefined);
   }
 
+  sendSecure(event: string, data: unknown): void {
+    this.emitSensitive(event, data, this.e2eePeerDeviceId ?? undefined);
+  }
+
+  sendAttention(): void {
+    if (this.isCloudRelay) this.server?.emitToMobile('attention', {});
+  }
+
+  private isSecured(): boolean {
+    return !!this.e2eePeerDeviceId && this.isE2EEActive(this.e2eePeerDeviceId);
+  }
+
+  sendClaudeMessage(data: {
+    sessionKey: string;
+    message: { id: string; type: 'assistant'; content: string; partial: boolean };
+  }): void {
+    if (data.message.partial && !this.isSecured()) return;
+    this.emitSensitive('claude_message', data, this.e2eePeerDeviceId ?? undefined);
+  }
+
   // Send permission prompt to mobile (sensitive — encrypted if E2EE active)
   sendPermissionPrompt(data: {
     promptId: string;
@@ -822,6 +803,7 @@ export class WebSocketClient extends EventEmitter {
     content: string;
     partial: boolean;
   }): void {
+    if (data.partial && !this.isSecured()) return;
     this.emitSensitive('thinking_content', data, this.e2eePeerDeviceId ?? undefined);
   }
 

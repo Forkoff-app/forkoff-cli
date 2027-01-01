@@ -50,12 +50,13 @@ describe('ClaudeSessionDetector', () => {
         }
         return { isDirectory: () => true } as any;
       });
-      mockFs.readFileSync.mockReturnValue('{"sessionId":"session-abc"}\n');
+      mockFs.readFileSync.mockReturnValue('{"sessionId":"session-abc","cwd":"/work/my-project.v2"}\n');
 
       const sessions = claudeSessionDetector.scanSessions();
       expect(sessions.length).toBe(1);
       expect(sessions[0].state).toBe('inactive');
       expect(sessions[0].sessionKey).toBe('session-abc');
+      expect(sessions[0].directory).toBe("/work/my-project.v2");
     });
   });
 
@@ -80,7 +81,7 @@ describe('ClaudeSessionDetector', () => {
         }
         return { isDirectory: () => true } as any;
       });
-      mockFs.readFileSync.mockReturnValue('{"sessionId":"session-1"}\n');
+      mockFs.readFileSync.mockReturnValue('{"sessionId":"session-1","cwd":"/work/my-project.v2"}\n');
     }
 
     it('should classify session as active when mtime < 60s ago', () => {
@@ -186,7 +187,7 @@ describe('ClaudeSessionDetector', () => {
         const pathStr = p.toString();
         const match = pathStr.match(/([^/\\]+)\.jsonl$/);
         const id = match ? match[1] : 'unknown';
-        return `{"sessionId":"${id}"}\n`;
+        return `{"sessionId":"${id}","cwd":"/work/my-project.v2"}\n`;
       });
     }
 
@@ -281,7 +282,7 @@ describe('ClaudeSessionDetector', () => {
         }
         return { isDirectory: () => true } as any;
       });
-      mockFs.readFileSync.mockReturnValue('{"sessionId":"session-1"}\n');
+      mockFs.readFileSync.mockReturnValue('{"sessionId":"session-1","cwd":"/work/my-project.v2"}\n');
 
       // startWatching should NOT re-emit seeded sessions
       claudeSessionDetector.startWatching(60000); // long interval to avoid timer issues
@@ -308,7 +309,7 @@ describe('ClaudeSessionDetector', () => {
         }
         return { isDirectory: () => true } as any;
       });
-      mockFs.readFileSync.mockReturnValue('{"sessionId":"session-1"}\n');
+      mockFs.readFileSync.mockReturnValue('{"sessionId":"session-1","cwd":"/work/my-project.v2"}\n');
 
       const detected: any[] = [];
       claudeSessionDetector.on('session_detected', (s: any) => detected.push(s));

@@ -6,7 +6,7 @@
  * Security features:
  * - X25519 ECDH key exchange for shared secret derivation
  * - Ed25519 identity signatures on ephemeral keys (MITM protection)
- * - TOFU (Trust On First Use) for peer identity verification
+ * - Peers are trusted only after proving they know the pairing secret; their key is then pinned
  * - XSalsa20-Poly1305 authenticated encryption
  * - Per-peer monotonic message counters (replay protection)
  */
@@ -15,34 +15,24 @@ import { encodeBase64, decodeBase64, decodeUTF8 } from 'tweetnacl-util';
 import { generateKeyPair } from './keyGeneration';
 import { computeSharedKey, deriveSessionKeys } from './keyExchange';
 import { encrypt, decrypt } from './encryption';
+import { pairingProof, sameProof } from './pairing';
 import {
   storePrivateKey,
   getPrivateKey,
-  storeSessionKey,
-  getSessionKey,
-  clearSessionKeys,
   storeSigningKeyPair,
   getSigningKeyPair,
   loadTrustedPeerKeys,
   getTrustedPeerKey,
   trustPeerKey,
   removeTrustedPeerKey,
+  deleteStoredSessions,
 } from './keyStorage';
-import {
-  initSessionPersistence,
-  persistSessionKey,
-  loadPersistedSessionKey,
-  deletePersistedSession,
-  deleteAllPersistedSessions,
-  listPersistedSessions,
-} from './sessionPersistence';
 import {
   E2EEKeyPair,
   SigningKeyPair,
   KeyExchangeInit,
   KeyExchangeAck,
   EncryptedMessage,
-  SessionKeys,
 } from './types';
 
 interface ActiveSession {
@@ -58,8 +48,8 @@ export class E2EEManager {
   private keyPair: E2EEKeyPair | null = null;
   private signingKeyPair: SigningKeyPair | null = null;
   private initialized = false;
+  private pairingSecret: string | null = null;
 
-  // In-memory active sessions (parallel to keyStorage for fast access)
   private sessions = new Map<string, ActiveSession>();
 
   // Session expiry limits — re-key required after either threshold
@@ -110,10 +100,18 @@ export class E2EEManager {
     // Load trusted peer keys from disk
     loadTrustedPeerKeys();
 
-    // Initialize session persistence encryption (derives key from identity private key)
-    initSessionPersistence(this.keyPair.privateKey);
+    deleteStoredSessions();
 
     this.initialized = true;
+  }
+
+  setPairingSecret(secret: string | null): void {
+    this.pairingSecret = secret;
+  }
+
+  private prove(recipientId: string, ephemeralKey: string): { pairingProof?: string } {
+    if (!this.pairingSecret || !this.signingKeyPair) return {};
+    return { pairingProof: pairingProof(this.pairingSecret, this.deviceId, recipientId, this.signingKeyPair.publicKey, ephemeralKey) };
   }
 
   /** Get the public key (for uploading to server) */
@@ -167,8 +165,7 @@ export class E2EEManager {
 
   /**
    * Verify a peer's signature on a key exchange payload.
-   * Returns true if signature is valid OR if peer has no identity key (unsigned exchange accepted with warning).
-   * Throws if the peer's identity key doesn't match TOFU record (potential MITM).
+   * Throws unless the peer's identity key is already pinned or the peer proves it knows the pairing secret.
    */
   private verifyPeerSignature(
     peerId: string,
@@ -177,7 +174,8 @@ export class E2EEManager {
     ephemeralPublicKey: string,
     prefix: string,
     recipientDeviceId?: string,
-  ): void {
+    proof?: string,
+  ): boolean {
     if (!identityPublicKey || !signature) {
       throw new Error(
         `E2EE: Peer ${peerId} sent UNSIGNED key exchange. ` +
@@ -185,9 +183,13 @@ export class E2EEManager {
       );
     }
 
-    // TOFU: check if we already trust a different key for this peer
     const trusted = getTrustedPeerKey(peerId);
-    if (trusted && trusted !== identityPublicKey) {
+    const proven = !!this.pairingSecret
+      && sameProof(pairingProof(this.pairingSecret, peerId, this.deviceId, identityPublicKey, ephemeralPublicKey), proof);
+    if (!trusted && !proven) {
+      throw new Error(`E2EE: Device ${peerId.substring(0, 8)}... is not paired. Run "forkoff pair" and scan the code with the latest app.`);
+    }
+    if (trusted && trusted !== identityPublicKey && !proven) {
       throw new Error(
         `E2EE: IDENTITY KEY MISMATCH for device ${peerId}! ` +
         `Expected ${trusted.substring(0, 8)}... but got ${identityPublicKey.substring(0, 8)}... ` +
@@ -211,10 +213,10 @@ export class E2EEManager {
       );
     }
 
-    // TOFU: trust this key if it's new
-    if (!trusted) {
+    if (trusted !== identityPublicKey) {
       trustPeerKey(peerId, identityPublicKey);
     }
+    return proven;
   }
 
   /**
@@ -253,22 +255,25 @@ export class E2EEManager {
       ephemeralPublicKey: ephemeral.publicKey,
       identityPublicKey: this.signingKeyPair?.publicKey,
       signature,
+      ...this.prove(targetDeviceId, ephemeral.publicKey),
     };
   }
 
   /**
    * Handle an incoming key exchange init from a remote device.
-   * Verifies the peer's identity signature (TOFU), computes shared key,
+   * Verifies the peer's identity, computes shared key,
    * and returns a signed ack.
    */
   handleKeyExchangeInit(init: KeyExchangeInit): KeyExchangeAck {
-    // Verify peer's signature (TOFU)
+    // Verify peer's identity
     this.verifyPeerSignature(
       init.senderDeviceId,
       init.identityPublicKey,
       init.signature,
       init.ephemeralPublicKey,
       'KEY_EXCHANGE_INIT',
+      undefined,
+      init.pairingProof,
     );
 
     const ephemeral = generateKeyPair();
@@ -280,7 +285,6 @@ export class E2EEManager {
     console.log(`[E2EE] Key exchange init processed — session established with peer ${init.senderDeviceId.substring(0, 8)}...`);
 
     // Store session
-    const sessionId = `session-${init.senderDeviceId}-${this.deviceId}-${Date.now()}`;
     this.sessions.set(init.senderDeviceId, {
       sendKey,
       receiveKey,
@@ -288,19 +292,6 @@ export class E2EEManager {
       lastReceivedCounter: -1,
       createdAt: Date.now(),
     });
-    storeSessionKey(init.senderDeviceId, sendKey, receiveKey, sessionId);
-
-    // Persist to disk for reconnection resilience
-    const sessionKeys: SessionKeys = {
-      sendKey,
-      receiveKey,
-      sessionId,
-      deviceId: init.senderDeviceId,
-      messageCounter: 0,
-      lastReceivedCounter: -1,
-      createdAt: Date.now(),
-    };
-    persistSessionKey(this.deviceId, init.senderDeviceId, sessionKeys);
 
     // E2EE session established
 
@@ -313,14 +304,15 @@ export class E2EEManager {
       ephemeralPublicKey: ephemeral.publicKey,
       identityPublicKey: this.signingKeyPair?.publicKey,
       signature,
+      ...this.prove(init.senderDeviceId, ephemeral.publicKey),
     };
   }
 
   /**
    * Handle an incoming key exchange ack from a remote device.
-   * Verifies the peer's identity signature (TOFU) and completes the key exchange.
+   * Verifies the peer's identity and completes the key exchange.
    */
-  handleKeyExchangeAck(ack: KeyExchangeAck): void {
+  handleKeyExchangeAck(ack: KeyExchangeAck): boolean {
     const peerId = ack.senderDeviceId;
     let pendingEntry = this.pendingExchanges.get(peerId);
     let pendingKey = peerId;
@@ -338,15 +330,17 @@ export class E2EEManager {
     }
     const pending = pendingEntry.keyPair;
 
-    // Verify peer's signature (TOFU)
-    this.verifyPeerSignature(
+    // Verify peer's identity
+    const proven = this.verifyPeerSignature(
       peerId,
       ack.identityPublicKey,
       ack.signature,
       ack.ephemeralPublicKey,
       'KEY_EXCHANGE_ACK',
       ack.recipientDeviceId,
+      ack.pairingProof,
     );
+    if (proven) this.pairingSecret = null;
 
     const rawSharedKey = computeSharedKey(pending.privateKey, ack.ephemeralPublicKey);
 
@@ -356,7 +350,6 @@ export class E2EEManager {
     console.log(`[E2EE] Key exchange ack processed — session established with peer ${peerId.substring(0, 8)}...`);
 
     // Store session
-    const sessionId = `session-${this.deviceId}-${peerId}-${Date.now()}`;
     this.sessions.set(peerId, {
       sendKey,
       receiveKey,
@@ -364,60 +357,9 @@ export class E2EEManager {
       lastReceivedCounter: -1,
       createdAt: Date.now(),
     });
-    storeSessionKey(peerId, sendKey, receiveKey, sessionId);
-
-    // Persist to disk
-    const sessionKeys: SessionKeys = {
-      sendKey,
-      receiveKey,
-      sessionId,
-      deviceId: peerId,
-      messageCounter: 0,
-      lastReceivedCounter: -1,
-      createdAt: Date.now(),
-    };
-    persistSessionKey(this.deviceId, peerId, sessionKeys);
 
     this.pendingExchanges.delete(pendingKey);
-
-    // E2EE session established
-  }
-
-  /**
-   * Attempts to restore a persisted session after reconnection.
-   * If the session has expired, it is deleted from persistence and not restored.
-   */
-  async restorePersistedSession(targetDeviceId: string): Promise<boolean> {
-    const persisted = loadPersistedSessionKey(this.deviceId, targetDeviceId);
-    if (!persisted) {
-      return false;
-    }
-
-    this.sessions.set(targetDeviceId, {
-      sendKey: persisted.sendKey,
-      receiveKey: persisted.receiveKey,
-      outgoingCounter: persisted.messageCounter,
-      lastReceivedCounter: persisted.lastReceivedCounter,
-      createdAt: persisted.createdAt ?? Date.now(),
-    });
-
-    // Check if the restored session is already expired
-    if (this.isSessionExpired(targetDeviceId)) {
-      console.log(`[E2EE] Persisted session with ${targetDeviceId} has expired — deleting`);
-      this.sessions.delete(targetDeviceId);
-      deletePersistedSession(this.deviceId, targetDeviceId);
-      return false;
-    }
-
-    storeSessionKey(targetDeviceId, persisted.sendKey, persisted.receiveKey, persisted.sessionId);
-
-    // Restored persisted E2EE session
-    return true;
-  }
-
-  /** Lists all devices with persisted sessions */
-  listPersistedDevices(): string[] {
-    return listPersistedSessions(this.deviceId);
+    return proven;
   }
 
   /** Check if an encrypted session is established with a device */
@@ -499,35 +441,13 @@ export class E2EEManager {
     this.pendingExchanges.delete(deviceId);
   }
 
-  /**
-   * Cleans up all session keys and pending exchanges.
-   * @param deletePersisted - Whether to delete persisted sessions from disk
-   */
-  cleanup(deletePersisted = false): void {
-    clearSessionKeys();
+  cleanup(): void {
     this.sessions.clear();
     this.pendingExchanges.clear();
-
-    if (deletePersisted) {
-      deleteAllPersistedSessions(this.deviceId);
-    }
   }
 
-  /** Removes a specific persisted session */
-  removePersistedSession(targetDeviceId: string): void {
-    deletePersistedSession(this.deviceId, targetDeviceId);
-  }
-
-  /** Reset TOFU trust for a peer (used on re-pair so new keys are accepted) */
-  resetPeerTrust(targetDeviceId: string): void {
-    removeTrustedPeerKey(targetDeviceId);
-    this.sessions.delete(targetDeviceId);
-    this.pendingExchanges.delete(targetDeviceId);
-    deletePersistedSession(this.deviceId, targetDeviceId);
-  }
-
-  /** Light trust reset — only clears TOFU key, preserves pending exchanges in-flight */
-  clearTrustOnly(targetDeviceId: string): void {
-    removeTrustedPeerKey(targetDeviceId);
+  forgetPeer(deviceId: string): void {
+    removeTrustedPeerKey(deviceId);
+    this.clearSession(deviceId);
   }
 }

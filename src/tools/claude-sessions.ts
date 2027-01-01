@@ -22,12 +22,20 @@ export interface ClaudeSessionInfo {
   transcriptPath?: string;
 }
 
+const MAX_NAME_LENGTH = 120;
+
+interface SessionDetails {
+  directory?: string;
+  name?: string;
+}
+
 class ClaudeSessionDetector extends EventEmitter {
   private claudeDir: string;
   private projectsDir: string;
   private watchInterval: NodeJS.Timeout | null = null;
   private lastKnownSessions: Map<string, ClaudeSessionInfo> = new Map();
   private lastClaudeRunning: boolean = false;
+  private details = new Map<string, SessionDetails>();
 
   constructor() {
     super();
@@ -119,7 +127,7 @@ class ClaudeSessionDetector extends EventEmitter {
           if (!file.endsWith('.jsonl')) continue;
 
           const filePath = path.join(projectPath, file);
-          const sessionInfo = this.parseSessionFile(filePath, projectDir);
+          const sessionInfo = this.parseSessionFile(filePath);
           if (sessionInfo) {
             sessions.push(sessionInfo);
           }
@@ -137,152 +145,41 @@ class ClaudeSessionDetector extends EventEmitter {
     return sessions;
   }
 
-  /**
-   * Parse a session JSONL file to extract metadata
-   */
-  private parseSessionFile(filePath: string, projectDir: string): ClaudeSessionInfo | null {
+  private parseSessionFile(filePath: string): ClaudeSessionInfo | null {
     try {
-      const stat = fs.statSync(filePath);
-      const fileName = path.basename(filePath, '.jsonl');
-
-      // Try to decode the project directory name to get the actual path
-      // Claude encodes paths: \ or / become -, : becomes --
-      // We must validate against the filesystem to preserve literal hyphens
-      // in directory names (e.g. Dev-SharbelAS should NOT become Dev\SharbelAS)
-      let directory = this.decodeProjectDir(projectDir);
-
-      // Read transcript lines to get session ID and name
-      const content = fs.readFileSync(filePath, 'utf8');
-      const lines = content.split('\n');
-      let sessionId = fileName;
-      let name: string | undefined;
-
-      for (const line of lines) {
-        if (!line.trim()) continue;
-        try {
-          const entry = JSON.parse(line);
-          // Extract session ID from first entry
-          if (entry.sessionId && sessionId === fileName) {
-            sessionId = entry.sessionId;
-          }
-          // Extract name from first human/user message
-          if (!name && entry.type === 'human' || !name && entry.role === 'user') {
-            const text = typeof entry.message === 'string'
-              ? entry.message
-              : typeof entry.content === 'string'
-                ? entry.content
-                : Array.isArray(entry.message?.content)
-                  ? entry.message.content.find((b: any) => b.type === 'text')?.text
-                  : typeof entry.message?.content === 'string'
-                    ? entry.message.content
-                    : null;
-            if (text) {
-              // Truncate to 120 chars for display
-              name = text.length > 120 ? text.substring(0, 120) + '...' : text;
-            }
-          }
-          // Stop after finding both
-          if (sessionId !== fileName && name) break;
-        } catch {
-          continue;
-        }
-      }
-
+      const details = this.details.get(filePath) ?? this.readDetails(filePath);
+      if (!details.directory) return null;
+      if (details.name) this.details.set(filePath, details);
       return {
-        sessionKey: sessionId,
-        directory,
-        name,
-        state: 'inactive', // Will be updated if Claude is running
-        lastUsedAt: stat.mtime.toISOString(),
+        sessionKey: path.basename(filePath, '.jsonl'),
+        directory: details.directory,
+        name: details.name,
+        state: 'inactive',
+        lastUsedAt: fs.statSync(filePath).mtime.toISOString(),
         transcriptPath: filePath,
       };
-    } catch (error) {
+    } catch {
       return null;
     }
   }
 
-  /**
-   * Decode a Claude-encoded project directory name back to a real path.
-   * Claude encodes: path separators (\ /) → hyphen (-), colon (:) → double hyphen (--)
-   * This uses filesystem validation to preserve literal hyphens in directory names.
-   */
-  private decodeProjectDir(encodedDir: string): string {
-    let remaining = encodedDir;
-    let rootPath = '';
-
-    if (os.platform() === 'win32') {
-      // Handle Windows drive letter: C-- → C:\
-      const driveMatch = remaining.match(/^([A-Z])--(.+)$/i);
-      if (driveMatch) {
-        rootPath = driveMatch[1] + ':\\';
-        remaining = driveMatch[2];
+  private readDetails(filePath: string): SessionDetails {
+    const details: SessionDetails = {};
+    for (const line of fs.readFileSync(filePath, 'utf8').split('\n')) {
+      if (details.directory && details.name) break;
+      let entry: any;
+      try {
+        entry = JSON.parse(line);
+      } catch {
+        continue;
       }
-    } else {
-      rootPath = '/';
+      if (typeof entry.cwd === 'string') details.directory ??= entry.cwd;
+      if (entry.type !== 'user' || entry.isMeta) continue;
+      const content = entry.message?.content;
+      const text = typeof content === 'string' ? content : content?.find?.((block: any) => block.type === 'text')?.text;
+      if (text && !text.startsWith('<')) details.name ??= text.length > MAX_NAME_LENGTH ? `${text.slice(0, MAX_NAME_LENGTH)}...` : text;
     }
-
-    const resolved = this.resolveEncodedPath(rootPath, remaining);
-    if (resolved) return resolved;
-
-    // Fallback: naive replacement (original behavior)
-    let fallback = encodedDir
-      .replace(/--/g, ':')
-      .replace(/-/g, path.sep)
-      .replace(/:/g, path.sep);
-    if (os.platform() === 'win32' && fallback.match(/^[A-Z]\\/i)) {
-      fallback = fallback.charAt(0) + ':' + fallback.slice(1);
-    }
-    return fallback;
-  }
-
-  /**
-   * Recursively resolve an encoded path segment by matching against actual
-   * filesystem entries. Prefers longest directory name matches to correctly
-   * handle names containing hyphens (e.g. "Dev-SharbelAS").
-   */
-  private resolveEncodedPath(basePath: string, remaining: string): string | null {
-    if (!remaining) return basePath;
-
-    // No hyphens left — this is the final segment
-    if (!remaining.includes('-')) {
-      return path.join(basePath, remaining);
-    }
-
-    try {
-      if (fs.existsSync(basePath) && fs.statSync(basePath).isDirectory()) {
-        const entries = fs.readdirSync(basePath)
-          .filter(e => {
-            try { return fs.statSync(path.join(basePath, e)).isDirectory(); }
-            catch { return false; }
-          })
-          .sort((a, b) => b.length - a.length); // longest match first
-
-        for (const entry of entries) {
-          // Claude encodes underscores, spaces, and other chars as hyphens in
-          // project directory names, so normalize both sides for comparison.
-          const encodedEntry = entry.replace(/[_ ]/g, '-');
-
-          // Exact match (last segment)
-          if (remaining === encodedEntry) {
-            return path.join(basePath, entry);
-          }
-          // Entry followed by a hyphen (which is the path separator)
-          if (remaining.startsWith(encodedEntry + '-')) {
-            const rest = remaining.slice(encodedEntry.length + 1);
-            const resolved = this.resolveEncodedPath(path.join(basePath, entry), rest);
-            if (resolved) return resolved;
-          }
-        }
-      }
-    } catch {
-      // Fall through
-    }
-
-    // No filesystem match at this level — treat first hyphen as separator
-    const firstHyphen = remaining.indexOf('-');
-    const segment = remaining.slice(0, firstHyphen);
-    const rest = remaining.slice(firstHyphen + 1);
-    return this.resolveEncodedPath(path.join(basePath, segment), rest);
+    return details;
   }
 
   /**

@@ -158,7 +158,7 @@ class TerminalManager extends EventEmitter {
       }
 
       const isWindows = os.platform() === 'win32';
-      const shell = isWindows ? 'cmd.exe' : '/bin/bash';
+      const shell = isWindows ? process.env.ComSpec ?? 'cmd.exe' : '/bin/bash';
       const shellArgs = isWindows ? ['/c', command] : ['-c', command];
 
       const proc = spawn(shell, shellArgs, {

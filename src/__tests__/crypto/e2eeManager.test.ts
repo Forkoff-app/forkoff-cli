@@ -5,18 +5,9 @@ import * as keyGeneration from '../../crypto/keyGeneration';
 // Mock keytar to avoid actual OS keychain operations
 jest.mock('keytar');
 
-// Mock sessionPersistence to avoid disk I/O during tests
-jest.mock('../../crypto/sessionPersistence', () => ({
-  initSessionPersistence: jest.fn(),
-  persistSessionKey: jest.fn(),
-  loadPersistedSessionKey: jest.fn().mockReturnValue(null),
-  deletePersistedSession: jest.fn(),
-  deleteAllPersistedSessions: jest.fn(),
-  listPersistedSessions: jest.fn().mockReturnValue([]),
-}));
-
 async function signedPeer(id: string): Promise<E2EEManager> {
   const peer = new E2EEManager(id);
+  peer.setPairingSecret('test-secret');
   await peer.initialize();
   return peer;
 }
@@ -27,7 +18,6 @@ describe('CLI E2EE Manager', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
-    keyStorage.clearSessionKeys();
     ['device-123', 'device-456', 'device-789'].forEach(keyStorage.removeTrustedPeerKey);
   });
 
@@ -39,6 +29,7 @@ describe('CLI E2EE Manager', () => {
         .mockResolvedValue();
 
       manager = new E2EEManager(deviceId);
+      manager.setPairingSecret('test-secret');
       await manager.initialize();
 
       expect(storeKeySpy).toHaveBeenCalled();
@@ -54,6 +45,7 @@ describe('CLI E2EE Manager', () => {
       const generateSpy = jest.spyOn(keyGeneration, 'generateKeyPair');
 
       manager = new E2EEManager(deviceId);
+      manager.setPairingSecret('test-secret');
       await manager.initialize();
 
       // Should NOT generate new keys
@@ -66,6 +58,7 @@ describe('CLI E2EE Manager', () => {
       jest.spyOn(keyStorage, 'storePrivateKey').mockResolvedValue();
 
       manager = new E2EEManager(deviceId);
+      manager.setPairingSecret('test-secret');
       await manager.initialize();
 
       const publicKey = manager.getPublicKey();
@@ -83,6 +76,7 @@ describe('CLI E2EE Manager', () => {
       jest.spyOn(keyStorage, 'storePrivateKey').mockResolvedValue();
 
       manager = new E2EEManager(deviceId);
+      manager.setPairingSecret('test-secret');
       await manager.initialize();
     });
 
@@ -147,10 +141,12 @@ describe('CLI E2EE Manager', () => {
       jest.spyOn(keyStorage, 'storePrivateKey').mockResolvedValue();
 
       manager = new E2EEManager(deviceId);
+      manager.setPairingSecret('test-secret');
       await manager.initialize();
 
       // Complete a real key exchange between two managers
       targetManager = new E2EEManager(targetDeviceId);
+      targetManager.setPairingSecret('test-secret');
       await targetManager.initialize();
 
       const initPayload = manager.createKeyExchangeInit(targetDeviceId);
@@ -207,9 +203,11 @@ describe('CLI E2EE Manager', () => {
       jest.spyOn(keyStorage, 'storePrivateKey').mockResolvedValue();
 
       manager = new E2EEManager(deviceId);
+      manager.setPairingSecret('test-secret');
       await manager.initialize();
 
       senderManager = new E2EEManager(senderDeviceId);
+      senderManager.setPairingSecret('test-secret');
       await senderManager.initialize();
 
       // Complete key exchange: sender initiates, manager (recipient) responds
@@ -257,6 +255,7 @@ describe('CLI E2EE Manager', () => {
       jest.spyOn(keyStorage, 'storePrivateKey').mockResolvedValue();
 
       manager = new E2EEManager(deviceId);
+      manager.setPairingSecret('test-secret');
       await manager.initialize();
     });
 
@@ -281,7 +280,6 @@ describe('CLI E2EE Manager', () => {
       manager.cleanup();
 
       expect(manager.hasSessionKey(targetDeviceId)).toBe(false);
-      expect(keyStorage.getSessionKey(targetDeviceId)).toBeNull();
     });
   });
 });

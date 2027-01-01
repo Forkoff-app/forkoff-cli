@@ -58,6 +58,7 @@ interface DeviceConfig {
   startupEnabled: boolean | null;
   startupBinaryPath: string | null;
   relayMode: 'cloud' | 'local';
+  pairedPhones: string[];
   relayToken: string | null;
   pairId: string | null;
   remoteGatewayUrl: string | null;
@@ -66,6 +67,8 @@ interface DeviceConfig {
   remoteAccountName: string | null;
   remoteStartedAt: string | null;
   remoteSavedEnv: Record<string, string | null> | null;
+  hookPort: number;
+  hookToken: string | null;
 }
 
 const defaultConfig: DeviceConfig = {
@@ -80,6 +83,7 @@ const defaultConfig: DeviceConfig = {
   startupEnabled: true,
   startupBinaryPath: null,
   relayMode: 'cloud',
+  pairedPhones: [],
   relayToken: null,
   pairId: null,
   remoteGatewayUrl: null,
@@ -88,6 +92,8 @@ const defaultConfig: DeviceConfig = {
   remoteAccountName: null,
   remoteStartedAt: null,
   remoteSavedEnv: null,
+  hookPort: 47471,
+  hookToken: null,
 };
 
 class Config {
@@ -246,6 +252,15 @@ class Config {
     this.save();
   }
 
+  get pairedPhones(): string[] {
+    return this.data.pairedPhones;
+  }
+
+  set pairedPhones(value: string[]) {
+    this.data.pairedPhones = value;
+    this.save();
+  }
+
   get relayMode(): 'cloud' | 'local' {
     return this.data.relayMode;
   }
@@ -275,6 +290,19 @@ class Config {
 
   get isPaired(): boolean {
     return !!this.deviceId && !!this.pairedAt;
+  }
+
+  get hookPort(): number {
+    return this.data.hookPort;
+  }
+
+  get hookToken(): string | null {
+    return this.data.hookToken;
+  }
+
+  set hookToken(value: string | null) {
+    this.data.hookToken = value;
+    this.save();
   }
 
   get remoteGatewayUrl(): string | null {

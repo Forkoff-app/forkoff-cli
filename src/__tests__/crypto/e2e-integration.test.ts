@@ -21,16 +21,6 @@ import * as keyStorage from '../../crypto/keyStorage';
 // Mock keytar
 jest.mock('keytar');
 
-// Mock sessionPersistence to avoid disk I/O
-jest.mock('../../crypto/sessionPersistence', () => ({
-  initSessionPersistence: jest.fn(),
-  persistSessionKey: jest.fn(),
-  loadPersistedSessionKey: jest.fn().mockReturnValue(null),
-  deletePersistedSession: jest.fn(),
-  deleteAllPersistedSessions: jest.fn(),
-  listPersistedSessions: jest.fn().mockReturnValue([]),
-}));
-
 describe('E2EE End-to-End Integration Test', () => {
   let mobileManager: E2EEManager;
   let cliManager: E2EEManager;
@@ -41,7 +31,6 @@ describe('E2EE End-to-End Integration Test', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
-    keyStorage.clearSessionKeys();
     ['mobile-device-123', 'cli-device-456'].forEach(keyStorage.removeTrustedPeerKey);
 
     // Mock key storage for both devices
@@ -50,10 +39,12 @@ describe('E2EE End-to-End Integration Test', () => {
 
     // Initialize Mobile E2EE Manager
     mobileManager = new E2EEManager(mobileDeviceId);
+    mobileManager.setPairingSecret('test-secret');
     await mobileManager.initialize();
 
     // Initialize CLI E2EE Manager
     cliManager = new E2EEManager(cliDeviceId);
+    cliManager.setPairingSecret('test-secret');
     await cliManager.initialize();
   });
 
@@ -276,8 +267,7 @@ describe('E2EE End-to-End Integration Test', () => {
 
       // Attacker tries to set up their own session with mobile
       const attackerInit = attackerManager.createKeyExchangeInit(mobileDeviceId);
-      const attackerAck = mobileManager.handleKeyExchangeInit(attackerInit);
-      attackerManager.handleKeyExchangeAck(attackerAck);
+      expect(() => mobileManager.handleKeyExchangeInit(attackerInit)).toThrow('not paired');
 
       // Attacker intercepts message meant for CLI and tries to decrypt
       // This should fail because the message was encrypted with CLI's session key

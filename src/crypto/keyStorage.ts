@@ -1,18 +1,14 @@
 /**
  * Key Storage Service
- * Stores E2EE identity keys via OS keychain (keytar) and session keys in memory.
- * Updated to use NaCl-compatible SessionKeys (sharedKey instead of encryptionKey).
+ * Stores E2EE identity keys via OS keychain (keytar).
  */
 import * as keytar from 'keytar';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { SessionKeys, SigningKeyPair } from './types';
+import { SigningKeyPair } from './types';
 
 const SERVICE_NAME = 'forkoff-cli';
-
-// In-memory storage for session keys (not persisted)
-const sessionKeyStore = new Map<string, SessionKeys>();
 
 // In-memory cache of trusted peer identity keys
 const trustedPeerKeys = new Map<string, string>();
@@ -94,48 +90,6 @@ export async function deletePrivateKey(deviceId: string): Promise<void> {
     console.error('Failed to delete private key from keychain:', (error as Error).message);
     throw error;
   }
-}
-
-/**
- * Stores session keys in memory
- * Session keys are ephemeral and not persisted to disk
- *
- * @param deviceId - Target device ID
- * @param sendKey - 32-byte directional key for encrypting outgoing messages
- * @param receiveKey - 32-byte directional key for decrypting incoming messages
- * @param sessionId - Unique session identifier
- */
-export function storeSessionKey(
-  deviceId: string,
-  sendKey: Uint8Array,
-  receiveKey: Uint8Array,
-  sessionId: string
-): void {
-  sessionKeyStore.set(deviceId, {
-    sendKey,
-    receiveKey,
-    sessionId,
-    deviceId,
-    messageCounter: 0,
-    lastReceivedCounter: -1,
-  });
-}
-
-/**
- * Retrieves session key from memory
- * @param deviceId - Target device ID
- * @returns SessionKeys or null if not found
- */
-export function getSessionKey(deviceId: string): SessionKeys | null {
-  return sessionKeyStore.get(deviceId) ?? null;
-}
-
-/**
- * Clears all session keys from memory
- * Called on disconnect or logout
- */
-export function clearSessionKeys(): void {
-  sessionKeyStore.clear();
 }
 
 // --- Ed25519 Signing Key Pair (for identity verification) ---
@@ -264,4 +218,13 @@ export function removeTrustedPeerKey(deviceId: string): void {
     saveTrustedPeerKeys();
     // TOFU: removed trusted key for re-pair reset
   }
+}
+
+export function forgetTrustedPeers(): void {
+  trustedPeerKeys.clear();
+  fs.rmSync(TRUSTED_KEYS_FILE, { force: true });
+}
+
+export function deleteStoredSessions(): void {
+  fs.rmSync(path.join(TRUSTED_KEYS_DIR, 'sessions'), { recursive: true, force: true });
 }

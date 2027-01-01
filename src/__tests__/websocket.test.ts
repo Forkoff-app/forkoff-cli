@@ -39,8 +39,7 @@ jest.mock('../config', () => ({
 jest.mock('../crypto/e2eeManager', () => ({
   E2EEManager: jest.fn(() => ({
     initialize: jest.fn().mockResolvedValue(undefined),
-    listPersistedDevices: jest.fn().mockReturnValue([]),
-    restorePersistedSession: jest.fn().mockResolvedValue(false),
+    setPairingSecret: jest.fn(),
     hasSessionKey: jest.fn().mockReturnValue(false),
     cleanup: jest.fn(),
   })),
@@ -83,8 +82,62 @@ describe('WebSocketClient - Embedded Server Mode', () => {
   describe('Pairing code', () => {
     it('should set pairing code on server', async () => {
       await wsClient.startServer(3000);
-      wsClient.setPairingCode('ABC12345');
+      wsClient.setPairingCode('ABC12345', 'SECRET');
       expect(mockServer.setPairingCode).toHaveBeenCalledWith('ABC12345');
+    });
+  });
+
+  describe('Unpairing and expiry', () => {
+    const { config } = jest.requireMock('../config');
+    const fire = (event: string, data: unknown) => mockServer.on.mock.calls.filter(([name]) => name === event).forEach(([, listener]) => listener(data));
+    const open = async (phones: string[]) => {
+      const refused: string[] = [];
+      wsClient.on('refused', (message) => refused.push(message));
+      config.pairedPhones = phones;
+      config.pairedAt = 'before';
+      await wsClient.startServer(3000);
+      return refused;
+    };
+
+    it('stops once the last phone has unpaired', async () => {
+      const refused = await open([]);
+      fire('mobile_disconnected', { reason: 'unpaired' });
+      expect(refused).toEqual([expect.stringContaining('no longer paired')]);
+      expect(config.pairedAt).toBeNull();
+    });
+
+    it('keeps running for another paired phone', async () => {
+      const refused = await open(['second-phone']);
+      fire('mobile_disconnected', { reason: 'unpaired' });
+      expect(refused).toEqual([]);
+      expect(config.pairedAt).toBe('before');
+    });
+
+    it('keeps an open code usable when the old phone unpairs, until the code expires', async () => {
+      jest.useFakeTimers();
+      try {
+        const refused = await open([]);
+        wsClient.setPairingCode('ABCD1234', 'secret');
+        fire('mobile_disconnected', { reason: 'unpaired' });
+        expect(refused).toEqual([]);
+        jest.advanceTimersByTime(10 * 60 * 1000);
+        expect(refused).toEqual([expect.stringContaining('expired')]);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('does not call a used code expired', async () => {
+      jest.useFakeTimers();
+      try {
+        const refused = await open([]);
+        wsClient.setPairingCode('ABCD1234', 'secret');
+        fire('pair_device', { mobileDeviceId: 'phone' });
+        jest.advanceTimersByTime(10 * 60 * 1000);
+        expect(refused).toEqual([]);
+      } finally {
+        jest.useRealTimers();
+      }
     });
   });
 

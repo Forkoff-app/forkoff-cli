@@ -24,12 +24,13 @@
     "./cli": "./dist/index.js"
   },
   "scripts": {
-    "build": "tsc",
+    "build": "node -e \"fs.rmSync('dist', { recursive: true, force: true })\" && tsc",
     "prepublishOnly": "npm run build",
     "start": "node dist/index.js",
     "dev": "ts-node src/index.ts",
     "watch": "tsc -w",
     "test": "jest",
+    "smoke": "node scripts/smoke.js",
     "test:watch": "jest --watch",
     "test:cov": "jest --coverage"
   },

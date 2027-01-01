@@ -5,10 +5,15 @@ import chalk from 'chalk';
 import qrcode from 'qrcode-terminal';
 import * as crypto from 'crypto';
 import { config } from './config';
+import { createPairingSecret } from './crypto/pairing';
+import { forgetTrustedPeers } from './crypto/keyStorage';
 import { wsClient } from './websocket';
 import { terminalManager } from './terminal';
 import { approvalManager } from './approval';
-import { toolDetector, claudeHooksManager, claudeSessionDetector, claudeProcessManager, PermissionIpcManager } from './tools';
+import { toolDetector, claudeSessionDetector } from './tools';
+import { connectClaude, sendToSession } from './claude/bridge';
+import { installHook, removeHooks } from './claude/hooks';
+import { claudeManager } from './claude/manager';
 import { transcriptStreamer } from './transcript-streamer';
 import { setQuiet, setDebug, closeDebugLog, cleanupOldLogs, getLogFilePath, createSpinner } from './logger';
 import { UsageTracker } from './usage-tracker';
@@ -17,6 +22,8 @@ import { remoteLogin, remoteLogout, remoteSignup, remoteStart, remoteStatus, rem
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
+
+const PROOF_TIMEOUT_MS = 30_000;
 
 /** Get the local network IP (first non-internal IPv4 address) */
 function getLocalIp(): string {
@@ -114,6 +121,7 @@ program
   .option('--local', 'Use local network relay instead of cloud relay')
   .action(async (options) => {
     const isLocal = options.local;
+    exitWhenRefused();
     const spinner = createSpinner(isLocal ? 'Starting local relay server...' : 'Connecting to cloud relay...').start();
 
     try {
@@ -123,6 +131,8 @@ program
       // Generate random 8-char pairing code
       const pairingCode = crypto.randomBytes(4).toString('hex').toUpperCase().slice(0, 8);
       config.pairingCode = pairingCode;
+      const secret = createPairingSecret();
+      const typedCode = [pairingCode, ...secret.match(/.{4}/g)!].join('-');
 
       if (isLocal) {
         // Local mode: start embedded relay server (existing behavior)
@@ -130,7 +140,7 @@ program
         await wsClient.startServer(config.relayPort);
 
         // Set pairing code on server for in-process validation
-        wsClient.setPairingCode(pairingCode);
+        wsClient.setPairingCode(pairingCode, secret);
 
         const localIp = getLocalIp();
         const relayUrl = `ws://${localIp}:${config.relayPort}`;
@@ -138,35 +148,35 @@ program
         spinner.succeed(`Local relay server started on ${relayUrl}\n`);
 
         // QR includes relay URL for local mode
-        const pairingUrl = `forkoff://pair/${pairingCode}?relay=${encodeURIComponent(relayUrl)}`;
+        const pairingUrl = `forkoff://pair/${pairingCode}?secret=${secret}&relay=${encodeURIComponent(relayUrl)}`;
         console.log(chalk.bold('Scan this QR code with the ForkOff mobile app:\n'));
         qrcode.generate(pairingUrl, { small: true }, (code) => {
           console.log(code);
         });
 
         console.log(chalk.bold('\nOr enter this code manually:\n'));
-        console.log(chalk.bgBlue.white.bold(`  ${pairingCode}  `));
+        console.log(chalk.bgBlue.white.bold(`  ${typedCode}  `));
         console.log();
         console.log(chalk.dim(`Relay: ${relayUrl}`));
       } else {
         // Cloud mode (default): connect to cloud relay as a client
         config.relayMode = 'cloud';
-        await wsClient.connectToRelay(config.wsUrl);
+        await wsClient.connectToRelay(config.wsUrl, true);
 
         // Register pairing code with the relay
-        wsClient.setPairingCode(pairingCode);
+        wsClient.setPairingCode(pairingCode, secret);
 
         spinner.succeed(`Connected to cloud relay\n`);
 
         // QR without relay URL — mobile uses its default cloud connection
-        const pairingUrl = `forkoff://pair/${pairingCode}`;
+        const pairingUrl = `forkoff://pair/${pairingCode}?secret=${secret}`;
         console.log(chalk.bold('Scan this QR code with the ForkOff mobile app:\n'));
         qrcode.generate(pairingUrl, { small: true }, (code) => {
           console.log(code);
         });
 
         console.log(chalk.bold('\nOr enter this code manually:\n'));
-        console.log(chalk.bgBlue.white.bold(`  ${pairingCode}  `));
+        console.log(chalk.bgBlue.white.bold(`  ${typedCode}  `));
         console.log();
         console.log(chalk.dim(`Cloud relay: ${config.wsUrl}`));
       }
@@ -177,22 +187,10 @@ program
       console.log(chalk.yellow('Waiting for mobile app to scan...'));
       console.log(chalk.dim('Press Ctrl+C to cancel\n'));
 
-      const pairData = await waitForPairing();
-
-      config.pairedAt = new Date().toISOString();
-
-      console.log(chalk.green('\n\u2713 Device paired successfully!'));
-      console.log(chalk.dim('\nStarting connection...\n'));
-
-      // Auto-register startup if not explicitly disabled
-      if (config.startupEnabled !== false) {
-        try {
-          await enableStartup();
-          console.log(chalk.green('Automatic startup registered. Use "forkoff startup --disable" to opt out.'));
-        } catch {
-          // Non-critical — don't fail pairing over this
-        }
-      }
+      const proven = new Promise<void>((resolve) => wsClient.once('paired', resolve));
+      await waitForPairing();
+      console.log(chalk.dim('Phone found. Checking the code...'));
+      void finishPairing(proven);
 
       // Continue to main connection (transport already running)
       await startConnection();
@@ -256,6 +254,8 @@ program
       }
     }
 
+    exitWhenRefused();
+
     // Determine relay mode: explicit flag > saved config
     const useLocal = options.local || config.relayMode === 'local';
 
@@ -291,6 +291,8 @@ program
     config.pairingCode = null;
     config.relayToken = null;
     config.pairId = null;
+    config.pairedPhones = [];
+    forgetTrustedPeers();
 
     console.log(chalk.green('Device disconnected and unpaired.'));
     console.log(chalk.dim('Run "forkoff pair" to pair again.'));
@@ -398,36 +400,25 @@ program
   .command('tools')
   .description('Detect and manage AI coding tools')
   .option('-d, --detect', 'Detect installed AI tools')
-  .option('-i, --install-hooks', 'Install ForkOff hooks for Claude Code')
-  .option('-u, --uninstall-hooks', 'Remove ForkOff hooks from Claude Code')
+  .option('-i, --install-hooks', 'Answer Claude sessions in any terminal from your phone')
+  .option('-u, --uninstall-hooks', 'Stop relaying terminal sessions')
   .option('-w, --watch', 'Watch tool status changes')
   .action(async (options) => {
     if (options.installHooks) {
-      const spinner = createSpinner('Installing Claude Code hooks...').start();
-      try {
-        if (!claudeHooksManager.canConfigure()) {
-          spinner.fail('Claude Code not found');
-          console.log(chalk.yellow('\nClaude Code must be installed to use hooks.'));
-          console.log(chalk.dim('Install Claude Code from: https://claude.ai/download'));
-          return;
-        }
-
-        await claudeHooksManager.installHooks();
-        spinner.succeed('Claude Code hooks installed!');
-        console.log(chalk.green('\nForkOff will now receive events from Claude Code.'));
-        console.log(chalk.dim('Run "forkoff connect" to start receiving events.'));
-      } catch (error: any) {
-        spinner.fail('Failed to install hooks');
-        console.error(chalk.red(error.message));
-      }
+      config.hookToken ??= crypto.randomBytes(32).toString('hex');
+      installHook(config.hookPort, config.hookToken);
+      console.log(chalk.green('Approval requests from any Claude terminal will now reach your phone.'));
+      console.log(chalk.dim('Restart "forkoff connect" to start listening. The terminal prompt still works; the first answer wins.'));
       return;
     }
 
     if (options.uninstallHooks) {
       const spinner = createSpinner('Removing Claude Code hooks...').start();
       try {
-        await claudeHooksManager.uninstallHooks();
-        spinner.succeed('Claude Code hooks removed!');
+        removeHooks()
+          ? spinner.succeed('Claude Code hooks removed!')
+          : spinner.info('No ForkOff hooks found');
+        config.hookToken = null;
       } catch (error: any) {
         spinner.fail('Failed to remove hooks');
         console.error(chalk.red(error.message));
@@ -490,16 +481,6 @@ program
             chalk.dim('Detected')
           }`);
 
-          // Check if hooks are configured for Claude Code
-          if (tool.type === 'claude-code') {
-            const hooksConfigured = claudeHooksManager.isHookConfigured();
-            console.log(`    Hooks:   ${
-              hooksConfigured ? chalk.green('Installed') : chalk.yellow('Not installed')
-            }`);
-            if (!hooksConfigured) {
-              console.log(chalk.dim('             Run "forkoff tools --install-hooks" to enable'));
-            }
-          }
           console.log();
         });
       }
@@ -516,8 +497,6 @@ async function startConnection(): Promise<void> {
   const spinner = createSpinner('Initializing...').start();
 
   try {
-    PermissionIpcManager.cleanupStaleTempFiles();
-    claudeProcessManager.cleanupAllPermissionState();
     spinner.succeed('Ready!\n');
 
     // Detect connected tools
@@ -580,11 +559,8 @@ async function startConnection(): Promise<void> {
 
     // Set up event handlers
     wsClient.on('terminal_command', async (data) => {
-      // Check if this is a Claude terminal session
-      if (claudeProcessManager.isClaudeSession(data.terminalSessionId)) {
-        // SECURITY: Don't log command content - may contain sensitive data
-        console.log(chalk.cyan(`[Claude] Input received (${data.command.length} chars)`));
-        await claudeProcessManager.sendInput(data.terminalSessionId, data.command);
+      if (claudeManager.has(data.terminalSessionId)) {
+        await sendToSession(data.terminalSessionId, data.command);
         return;
       }
 
@@ -666,89 +642,6 @@ async function startConnection(): Promise<void> {
 
     approvalManager.on('rejected', (approval) => {
       console.log(chalk.red(`[Approval] Rejected: ${approval.approvalId}`));
-    });
-
-    // Handle Claude start session request from mobile
-    wsClient.on('claude_start_session', async (data: any) => {
-      console.log(chalk.cyan(`[Claude] Start session request for ${data.terminalSessionId}`));
-      try {
-        const result = await claudeProcessManager.startSession(data.directory, data.terminalSessionId, data.dangerouslySkipPermissions, data.interactivePermissions);
-
-        wsClient.sendToolStatusUpdate('claude_code', 'active');
-        wsClient.sendTerminalCwd({ terminalSessionId: data.terminalSessionId, cwd: result.cwd });
-
-        // Track session start for analytics
-        usageTracker.recordSessionStart();
-
-        // Notify mobile that the session is ready for input
-        wsClient.sendClaudeSessionEvent({
-          sessionKey: data.terminalSessionId,
-          event: { type: 'ready' },
-        });
-
-        console.log(chalk.green(`[Claude] Session started: ${data.terminalSessionId}`));
-      } catch (error: any) {
-        console.error(chalk.red(`[Claude] Failed to start: ${error.message}`));
-      }
-    });
-
-    // Handle Claude resume session request from mobile
-    // NOTE: This is called when mobile opens a session view - we DON'T spawn Claude here
-    // Claude is only spawned when the user actually sends a message (via user_message event)
-    // This prevents duplicate transcript entries from double spawns
-    wsClient.on('claude_resume_session', async (data: any) => {
-      console.log(chalk.cyan(`[Claude] Resume session request`));
-
-      // Look up the correct directory from our locally scanned sessions
-      // The mobile app may have a cached/stale directory (e.g. with corrupted hyphens)
-      let resolvedDir = data.directory;
-      const knownSession = claudeSessionDetector.getSessions().find(s => s.sessionKey === data.sessionKey);
-      if (knownSession && knownSession.directory) {
-        console.log(chalk.dim(`[Claude] Using local directory for session`));
-        resolvedDir = knownSession.directory;
-      }
-
-      if (resolvedDir === '~' || resolvedDir.startsWith('~/')) {
-        resolvedDir = resolvedDir === '~' ? os.homedir() : resolvedDir.replace('~', os.homedir());
-      }
-      resolvedDir = path.resolve(resolvedDir);
-
-      // Always register the session — even if it's running in a terminal.
-      // With --resume, we spawn a new process per turn which picks up where the session left off.
-      // If the terminal session holds a file lock, the spawn will fail gracefully.
-      // isRealSession: true if the key matches a locally-known Claude session, false if mobile-generated
-      // (e.g. brainstorm-*, quick actions). Fresh sessions use startAndSendMessage instead of --resume.
-      const isRealSession = !!knownSession;
-      claudeProcessManager.registerSession(data.sessionKey, resolvedDir, data.terminalSessionId, data.dangerouslySkipPermissions, data.interactivePermissions, isRealSession);
-      claudeProcessManager.markTakenOver(data.terminalSessionId);
-
-      wsClient.sendToolStatusUpdate('claude_code', 'active');
-      wsClient.sendClaudeSessionUpdate({
-        sessionKey: data.sessionKey,
-        directory: data.directory,
-        state: 'active',
-        lastUsedAt: new Date().toISOString(),
-      });
-      wsClient.sendTerminalCwd({ terminalSessionId: data.terminalSessionId, cwd: resolvedDir });
-
-      // Sync any pending permission prompts to mobile
-      const pendingPrompts = claudeProcessManager.getAllPendingPrompts();
-      if (pendingPrompts.length > 0) {
-        console.log(chalk.yellow(`[Claude] Syncing ${pendingPrompts.length} pending permission prompt(s) to mobile`));
-        wsClient.sendPendingPermissionsSync({
-          sessionKey: data.sessionKey,
-          terminalSessionId: data.terminalSessionId,
-          prompts: pendingPrompts,
-        });
-      }
-
-      // Notify mobile that the session is ready for input
-      wsClient.sendClaudeSessionEvent({
-        sessionKey: data.sessionKey,
-        event: { type: 'ready' },
-      });
-
-      console.log(chalk.green(`[Claude] Session ready (will spawn on first message)`));
     });
 
     // Handle directory listing requests
@@ -1052,153 +945,10 @@ async function startConnection(): Promise<void> {
       }
     });
 
-    // Forward Claude process output to WebSocket
-    claudeProcessManager.on('output', (data: any) => {
-      wsClient.sendTerminalOutput(data);
-    });
-
-    // Forward Claude approval requests to WebSocket (mobile approval)
-    claudeProcessManager.on('claude_approval_request', (data: any) => {
-      console.log(chalk.yellow(`[Claude] Approval request: ${data.approvalId}`));
-      wsClient.sendClaudeApprovalRequest(data);
-    });
-
-    // Forward tool activity events to mobile (non-blocking notifications)
-    claudeProcessManager.on('tool_activity', (data: any) => {
-      console.log(chalk.dim(`[Claude] Tool activity: ${data.toolName}`));
-      wsClient.sendToolActivity(data);
-    });
-
-    // Forward permission prompts from hook system to mobile (interactive approval)
-    // Only forward if the session is taken over; otherwise auto-allow so Claude doesn't hang
-    claudeProcessManager.on('permission_prompt', (data: any) => {
-      if (!claudeProcessManager.isTakenOver(data.terminalSessionId)) {
-        console.log(chalk.dim(`[Claude] Permission prompt auto-allowed (watch-only): ${data.toolName} (${data.promptId})`));
-        claudeProcessManager.handlePermissionResponse(data.promptId, 'allow', 'Auto-allowed: session not taken over');
-        return;
-      }
-      console.log(chalk.yellow(`[Claude] Permission prompt: ${data.toolName} (${data.promptId})`));
-      wsClient.sendPermissionPrompt(data);
-    });
-
-    // Handle permission responses from mobile → route back to hook IPC
-    wsClient.on('permission_response', (data: any) => {
-      console.log(chalk.green(`[Claude] Permission response: ${data.promptId}`));
-      claudeProcessManager.handlePermissionResponse(data.promptId, data.decision, data.reason);
-    });
-
-    // Handle permission rules sync from mobile — write rules to disk for hook script
-    wsClient.on('permission_rules_sync', (data: any) => {
-      if (data.rules && Array.isArray(data.rules)) {
-        console.log(chalk.cyan(`[Claude] Permission rules sync: ${data.rules.length} rules`));
-        claudeProcessManager.updatePermissionRules(data.rules);
-      }
-    });
-
-    // Handle Claude approval responses from mobile
-    wsClient.on('claude_approval_response', (data: any) => {
-      console.log(chalk.green(`[Claude] Approval response: ${data.approvalId}`));
-      claudeProcessManager.handleApprovalResponse(data.approvalId, data.response);
-    });
-
-    // Handle user messages from mobile app (send to Claude session)
-    wsClient.on('user_message', async (data: any) => {
-      // SECURITY: Don't log message content - may contain sensitive prompts
-      console.log(chalk.cyan(`[Claude] User message received (${data.message.length} chars)`));
-
-      // The session should have been registered via claude_resume_session
-      // sendInput will spawn the process if needed using the registered session info
-      const terminalSessionId = data.sessionKey; // Use sessionKey as terminalSessionId
-
-      if (!terminalSessionId) {
-        console.log(chalk.yellow(`[Claude] No sessionKey provided in user_message`));
-        return;
-      }
-
-      // Check if this session has been taken over by the mobile user
-      if (!claudeProcessManager.isTakenOver(terminalSessionId)) {
-        // Fresh session from auto-prompt (quick action): start new session with directory
-        if (data.directory) {
-          console.log(chalk.cyan(`[Claude] Starting fresh session for auto-prompt`));
-          const sent = await claudeProcessManager.startAndSendMessage(data.directory, terminalSessionId, data.message, data.mode?.permissionMode === 'bypassPermissions', data.interactivePermissions);
-          if (sent) {
-            // Notify mobile that session is ready
-            wsClient.sendClaudeSessionUpdate({
-              sessionKey: terminalSessionId,
-              directory: data.directory,
-              state: 'active',
-              lastUsedAt: new Date().toISOString(),
-            });
-          } else {
-            console.log(chalk.yellow(`[Claude] Failed to start fresh session`));
-          }
-          return;
-        }
-
-        // Session not taken over — user must press "Take Over" first
-        console.log(chalk.yellow(`[Claude] Session not taken over: ${terminalSessionId} — watch-only mode`));
-        wsClient.sendClaudeSessionEvent({
-          sessionKey: terminalSessionId,
-          event: {
-            type: 'error',
-            message: 'You must take over this session before sending messages.',
-          },
-        });
-        return;
-      }
-
-      console.log(chalk.dim(`[Claude] Sending to session: ${terminalSessionId}`));
-      const sent = await claudeProcessManager.sendInput(terminalSessionId, data.message + '\n');
-      if (!sent) {
-        console.log(chalk.yellow(`[Claude] Failed to send message - session may need restart`));
-      }
-    });
-
-    // Handle Claude process end
-    claudeProcessManager.on('session_ended', (data: any) => {
-      console.log(chalk.dim(`[Claude] Session ended: ${data.terminalSessionId}`));
-      wsClient.sendToolStatusUpdate('claude_code', 'inactive');
-      // Use terminalSessionId as fallback — fresh sessions (startAndSendMessage) may not
-      // have captured the real session_id from SDK output before the process ended.
-      // The mobile references these sessions by terminalSessionId, so the inactive update
-      // must use it to prevent stale "active" sessions.
-      const key = data.sessionKey || data.terminalSessionId;
-      if (key) {
-        wsClient.sendClaudeSessionUpdate({
-          sessionKey: key,
-          directory: data.directory,
-          state: 'inactive',
-          lastUsedAt: new Date().toISOString(),
-        });
-      }
-    });
-
-    // Forward thinking content to mobile
-    claudeProcessManager.on('thinking_content', (data: any) => {
-      if (data.content || !data.partial) {
-        console.log(chalk.magenta(`[Claude] Thinking${data.partial ? ' (streaming)' : ' (complete)'}: ${data.content?.length || 0} chars`));
-      }
-      wsClient.sendThinkingContent({
-        sessionKey: data.sessionKey,
-        thinkingId: data.thinkingId,
-        content: data.content,
-        partial: data.partial,
-      });
-    });
-
     // Persistent usage tracker
     const usageTracker = new UsageTracker();
     wsClient.setUsageTracker(usageTracker);
-
-    // Forward token usage to mobile and persist locally
-    claudeProcessManager.on('token_usage', (data: any) => {
-      console.log(chalk.blue(`[Claude] Tokens: ${data.usage.inputTokens} in / ${data.usage.outputTokens} out`));
-      usageTracker.recordUsage(data.usage.inputTokens || 0, data.usage.outputTokens || 0);
-      wsClient.sendTokenUsage({
-        sessionKey: data.sessionKey,
-        usage: data.usage,
-      });
-    });
+    connectClaude(usageTracker);
 
     // Handle usage stats request from mobile (pull-refresh)
     wsClient.on('usage_stats_request', () => {
@@ -1206,61 +956,9 @@ async function startConnection(): Promise<void> {
       wsClient.sendAllUsageStats();
     });
 
-    // When a fresh session captures a real session_id, update the transcript
-    // file watcher so the mobile gets real-time updates from the correct JSONL file.
-    // This is critical for brainstorm/quick-action sessions where startAndSendMessage
-    // creates a new Claude session with a new transcript file.
-    claudeProcessManager.on('session_id_captured', (data: any) => {
-      const { terminalSessionId, sessionId } = data;
-      console.log(chalk.green(`[Claude] New session_id captured for ${terminalSessionId}`));
-
-      // Re-scan to pick up the new session's transcript path
-      const sessions = claudeSessionDetector.scanSessions();
-      const newSession = sessions.find((s: any) => s.sessionKey === sessionId);
-      if (newSession?.transcriptPath) {
-        console.log(chalk.green(`[Claude] Updating transcript watcher`));
-        transcriptStreamer.subscribeToUpdates(terminalSessionId, newSession.transcriptPath);
-      } else {
-        console.log(chalk.yellow(`[Claude] New session transcript not found yet, retrying in 1s...`));
-        setTimeout(() => {
-          const retrySessions = claudeSessionDetector.scanSessions();
-          const retrySession = retrySessions.find((s: any) => s.sessionKey === sessionId);
-          if (retrySession?.transcriptPath) {
-            console.log(chalk.green(`[Claude] Retry: updating transcript watcher`));
-            transcriptStreamer.subscribeToUpdates(terminalSessionId, retrySession.transcriptPath);
-          } else {
-            console.log(chalk.yellow(`[Claude] Retry: transcript still not found`));
-          }
-        }, 1000);
-      }
-    });
-
-    // Forward task progress to mobile
-    claudeProcessManager.on('task_progress', (data: any) => {
-      if (data.type === 'list') {
-        console.log(chalk.cyan(`[Claude] Task list: ${data.tasks?.length || 0} tasks`));
-      } else {
-        console.log(chalk.cyan(`[Claude] Task ${data.type}: ${data.task?.id || 'unknown'}`));
-      }
-      wsClient.sendTaskProgress({
-        sessionKey: data.sessionKey,
-        type: data.type,
-        task: data.task,
-        tasks: data.tasks,
-      });
-    });
-
     wsClient.on('disconnected', (reason) => {
       console.log(chalk.yellow(`\nMobile disconnected: ${reason}`));
-      console.log(chalk.dim('Waiting for mobile to reconnect...'));
-      claudeProcessManager.resolveAllPendingPrompts('deny', 'mobile disconnected');
-      claudeProcessManager.cleanupAllPermissionState();
-      claudeProcessManager.clearAllTakenOver();
-    });
-
-    wsClient.on('session_release', (data: any) => {
-      console.log(chalk.dim(`[Session] Mobile released session: ${data.sessionKey}`));
-      claudeProcessManager.releaseSession(data.sessionKey);
+      if (reason !== 'unpaired') console.log(chalk.dim('Waiting for mobile to reconnect...'));
     });
 
     wsClient.on('error', (error) => {
@@ -1268,9 +966,9 @@ async function startConnection(): Promise<void> {
     });
 
     // Keep the process running
-    process.on('SIGINT', () => {
+    process.on('SIGINT', async () => {
       console.log(chalk.yellow('\nDisconnecting...'));
-      claudeProcessManager.cleanupAllPermissionState();
+      await claudeManager.stopAll();
       usageTracker.flush();
       claudeSessionDetector.stopWatching();
       transcriptStreamer.cleanup();
@@ -1290,6 +988,32 @@ async function startConnection(): Promise<void> {
     spinner.fail('Failed to connect');
     console.error(chalk.red(error.message || 'Unknown error'));
   }
+}
+
+async function finishPairing(proven: Promise<void>): Promise<void> {
+  const timeout = setTimeout(() => void quit('The phone did not confirm the whole code, so it was not paired. Run "forkoff pair" again.'), PROOF_TIMEOUT_MS);
+  await proven;
+  clearTimeout(timeout);
+  config.pairedAt = new Date().toISOString();
+  console.log(chalk.green('\n\u2713 Device paired successfully!'));
+  if (config.startupEnabled === false) return;
+  try {
+    await enableStartup();
+    console.log(chalk.green('Automatic startup registered. Use "forkoff startup --disable" to opt out.'));
+  } catch {
+    return;
+  }
+}
+
+function exitWhenRefused(): void {
+  wsClient.once('refused', (message: string) => void quit(message));
+}
+
+async function quit(message: string): Promise<void> {
+  console.error(chalk.red(`\n${message}`));
+  await claudeManager.stopAll();
+  wsClient.disconnect();
+  process.exit(1);
 }
 
 // Helper function to wait for pairing via WebSocket event

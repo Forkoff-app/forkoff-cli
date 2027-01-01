@@ -76,7 +76,7 @@ Keep this running to stream sessions to your phone in real-time.
 | `forkoff disconnect` | Disconnect and unpair device |
 | `forkoff config` | View/modify configuration |
 | `forkoff startup` | Manage automatic startup on login |
-| `forkoff tools` | Detect AI tools, install/uninstall hooks |
+| `forkoff tools` | Detect AI tools, relay terminal approvals |
 | `forkoff logs` | List, view, or clean debug logs |
 | `forkoff remote` | Route Claude Code through your self-hosted gateway |
 
@@ -93,8 +93,8 @@ forkoff config --reset           # Reset to defaults
 
 ```bash
 forkoff tools --detect           # Detect installed AI tools
-forkoff tools --install-hooks    # Install ForkOff hooks for Claude Code
-forkoff tools --uninstall-hooks  # Remove ForkOff hooks
+forkoff tools --install-hooks    # Answer Claude sessions in any terminal from your phone
+forkoff tools --uninstall-hooks  # Stop relaying terminal sessions
 forkoff tools --watch            # Watch tool status changes
 ```
 
@@ -156,7 +156,7 @@ ForkOff uses end-to-end encryption (X25519 ECDH + XSalsa20-Poly1305) so the rela
 | **Key exchange** | X25519 ECDH with HKDF-SHA256 directional key derivation |
 | **Authentication** | Ed25519 identity signatures on ephemeral keys (MITM protection) |
 | **Encryption** | XSalsa20-Poly1305 authenticated encryption (NaCl secretbox) |
-| **Identity** | TOFU (Trust On First Use) with key pinning |
+| **Identity** | Both sides prove they know a secret from the QR code, then pin each other's key |
 | **Replay protection** | Per-peer monotonic message counters |
 | **Session expiry** | Automatic re-key every 24 hours or 10,000 messages |
 | **Key storage** | OS keychain (macOS Keychain, Windows Credential Manager, Linux libsecret) |
@@ -205,7 +205,8 @@ cd forkoff-cli
 npm install
 npm run dev       # Run with ts-node
 npm run build     # Compile TypeScript
-npm test          # Run tests
+npm test          # Run tests, including end-to-end with a scripted Claude
+npm run smoke     # Same scenarios against your real Claude (uses a little quota)
 ```
 
 ## Requirements
