@@ -21,16 +21,6 @@ jest.mock('../config', () => ({
   },
 }));
 
-jest.mock('../api', () => ({
-  api: {
-    healthCheck: jest.fn(),
-    registerDevice: jest.fn(),
-    refreshPairingCode: jest.fn(),
-    checkPairingStatus: jest.fn(),
-    reportConnectedTools: jest.fn(),
-  },
-}));
-
 jest.mock('../websocket', () => ({
   wsClient: {
     connect: jest.fn(),
@@ -119,6 +109,10 @@ jest.mock('../transcript-streamer', () => ({
 
 jest.mock('../logger', () => ({
   setQuiet: jest.fn(),
+  setDebug: jest.fn(),
+  closeDebugLog: jest.fn(),
+  cleanupOldLogs: jest.fn(),
+  getLogFilePath: jest.fn(),
   createSpinner: jest.fn(() => ({
     start: jest.fn().mockReturnThis(),
     stop: jest.fn(),

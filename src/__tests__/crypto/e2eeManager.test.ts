@@ -7,12 +7,19 @@ jest.mock('keytar');
 
 // Mock sessionPersistence to avoid disk I/O during tests
 jest.mock('../../crypto/sessionPersistence', () => ({
+  initSessionPersistence: jest.fn(),
   persistSessionKey: jest.fn(),
   loadPersistedSessionKey: jest.fn().mockReturnValue(null),
   deletePersistedSession: jest.fn(),
   deleteAllPersistedSessions: jest.fn(),
   listPersistedSessions: jest.fn().mockReturnValue([]),
 }));
+
+async function signedPeer(id: string): Promise<E2EEManager> {
+  const peer = new E2EEManager(id);
+  await peer.initialize();
+  return peer;
+}
 
 describe('CLI E2EE Manager', () => {
   let manager: E2EEManager;
@@ -21,6 +28,7 @@ describe('CLI E2EE Manager', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
     keyStorage.clearSessionKeys();
+    ['device-123', 'device-456', 'device-789'].forEach(keyStorage.removeTrustedPeerKey);
   });
 
   describe('Initialization', () => {
@@ -88,38 +96,30 @@ describe('CLI E2EE Manager', () => {
       expect(typeof initPayload.ephemeralPublicKey).toBe('string');
     });
 
-    it('handles incoming key exchange init', () => {
+    it('handles incoming key exchange init', async () => {
       const senderDeviceId = 'device-456';
-      const senderManager = new E2EEManager(senderDeviceId);
+      const sender = await signedPeer(senderDeviceId);
 
-      // Generate a real ephemeral key pair for the sender
-      const senderEphemeral = keyGeneration.generateKeyPair();
-
-      const ackPayload = manager.handleKeyExchangeInit({
-        senderDeviceId,
-        ephemeralPublicKey: senderEphemeral.publicKey,
-      });
+      const ackPayload = manager.handleKeyExchangeInit(sender.createKeyExchangeInit(deviceId));
 
       expect(ackPayload).toHaveProperty('recipientDeviceId', senderDeviceId);
       expect(ackPayload).toHaveProperty('ephemeralPublicKey');
       expect(manager.hasSessionKey(senderDeviceId)).toBe(true);
     });
 
-    it('handles incoming key exchange ack', () => {
+    it('rejects an unsigned key exchange', () => {
+      expect(() => manager.handleKeyExchangeInit({
+        senderDeviceId: 'device-456',
+        ephemeralPublicKey: keyGeneration.generateKeyPair().publicKey,
+      })).toThrow(/UNSIGNED/);
+    });
+
+    it('handles incoming key exchange ack', async () => {
       const targetDeviceId = 'device-456';
 
-      // First create init (stores pending ephemeral key)
-      manager.createKeyExchangeInit(targetDeviceId);
-
-      // Generate a real ephemeral key pair for the responder
-      const responderEphemeral = keyGeneration.generateKeyPair();
-
-      // Then handle ack
-      manager.handleKeyExchangeAck({
-        senderDeviceId: targetDeviceId,
-        recipientDeviceId: deviceId,
-        ephemeralPublicKey: responderEphemeral.publicKey,
-      });
+      const responder = await signedPeer(targetDeviceId);
+      const init = manager.createKeyExchangeInit(targetDeviceId);
+      manager.handleKeyExchangeAck(responder.handleKeyExchangeInit(init));
 
       expect(manager.hasSessionKey(targetDeviceId)).toBe(true);
     });
@@ -260,36 +260,21 @@ describe('CLI E2EE Manager', () => {
       await manager.initialize();
     });
 
-    it('tracks active sessions by device ID', () => {
+    it('tracks active sessions by device ID', async () => {
       const device1 = 'device-456';
       const device2 = 'device-789';
 
-      // Complete key exchanges for both devices
-      const ephemeral1 = keyGeneration.generateKeyPair();
-      const ephemeral2 = keyGeneration.generateKeyPair();
-
-      manager.handleKeyExchangeInit({
-        senderDeviceId: device1,
-        ephemeralPublicKey: ephemeral1.publicKey,
-      });
-
-      manager.handleKeyExchangeInit({
-        senderDeviceId: device2,
-        ephemeralPublicKey: ephemeral2.publicKey,
-      });
+      for (const id of [device1, device2]) {
+        manager.handleKeyExchangeInit((await signedPeer(id)).createKeyExchangeInit(deviceId));
+      }
 
       expect(manager.hasSessionKey(device1)).toBe(true);
       expect(manager.hasSessionKey(device2)).toBe(true);
     });
 
-    it('cleans up session keys on disconnect', () => {
+    it('cleans up session keys on disconnect', async () => {
       const targetDeviceId = 'device-456';
-      const ephemeral = keyGeneration.generateKeyPair();
-
-      manager.handleKeyExchangeInit({
-        senderDeviceId: targetDeviceId,
-        ephemeralPublicKey: ephemeral.publicKey,
-      });
+      manager.handleKeyExchangeInit((await signedPeer(targetDeviceId)).createKeyExchangeInit(deviceId));
 
       expect(manager.hasSessionKey(targetDeviceId)).toBe(true);
 

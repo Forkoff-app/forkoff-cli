@@ -23,6 +23,7 @@ jest.mock('keytar');
 
 // Mock sessionPersistence to avoid disk I/O
 jest.mock('../../crypto/sessionPersistence', () => ({
+  initSessionPersistence: jest.fn(),
   persistSessionKey: jest.fn(),
   loadPersistedSessionKey: jest.fn().mockReturnValue(null),
   deletePersistedSession: jest.fn(),
@@ -41,6 +42,7 @@ describe('E2EE End-to-End Integration Test', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
     keyStorage.clearSessionKeys();
+    ['mobile-device-123', 'cli-device-456'].forEach(keyStorage.removeTrustedPeerKey);
 
     // Mock key storage for both devices
     jest.spyOn(keyStorage, 'getPrivateKey').mockResolvedValue(null);
