@@ -50,10 +50,12 @@ describe('E2EE End-to-End Integration Test', () => {
 
     // Initialize Mobile E2EE Manager
     mobileManager = new E2EEManager(mobileDeviceId);
+    mobileManager.setPairingSecret('test-secret');
     await mobileManager.initialize();
 
     // Initialize CLI E2EE Manager
     cliManager = new E2EEManager(cliDeviceId);
+    cliManager.setPairingSecret('test-secret');
     await cliManager.initialize();
   });
 
@@ -276,8 +278,7 @@ describe('E2EE End-to-End Integration Test', () => {
 
       // Attacker tries to set up their own session with mobile
       const attackerInit = attackerManager.createKeyExchangeInit(mobileDeviceId);
-      const attackerAck = mobileManager.handleKeyExchangeInit(attackerInit);
-      attackerManager.handleKeyExchangeAck(attackerAck);
+      expect(() => mobileManager.handleKeyExchangeInit(attackerInit)).toThrow('not paired');
 
       // Attacker intercepts message meant for CLI and tries to decrypt
       // This should fail because the message was encrypted with CLI's session key

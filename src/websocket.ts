@@ -204,6 +204,8 @@ const PASSTHROUGH_EVENTS = [
   'transcript_unsubscribe', 'claude_sessions_request', 'pair_device',
 ];
 
+const PAIRING_TTL_MS = 10 * 60 * 1000;
+
 /** Common interface for both EmbeddedRelayServer and CloudRelayClient */
 interface RelayTransport extends EventEmitter {
   setPairingCode(code: string): void;
@@ -222,7 +224,6 @@ export class WebSocketClient extends EventEmitter {
   private e2eeInitialized = false;
   // The mobile device ID learned from key exchange (used for encrypting CLI→mobile messages)
   private e2eePeerDeviceId: string | null = null;
-  private awaitingPairing = false;
   private _keyExchangePending = false;
   private _keyExchangeDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   private _keyExchangeDebounceTarget: string | null = null;
@@ -353,15 +354,6 @@ export class WebSocketClient extends EventEmitter {
       });
     }
 
-    // On successful pairing, reset TOFU trust
-    this.server.on('pair_device', (data: any) => {
-      const mobileDeviceId = data.mobileDeviceId;
-      if (this.awaitingPairing && mobileDeviceId && this.e2eeManager) {
-        this.awaitingPairing = false;
-        this.e2eeManager.clearTrustOnly(mobileDeviceId);
-      }
-    });
-
     // E2EE key exchange events
     this.server.on('encrypted_key_exchange_init', (data: KeyExchangeInit) => {
       if (!this.e2eeManager) return;
@@ -462,8 +454,9 @@ export class WebSocketClient extends EventEmitter {
   }
 
   /** Set pairing code on the transport for validation */
-  setPairingCode(code: string): void {
-    this.awaitingPairing = true;
+  setPairingCode(code: string, secret: string): void {
+    this.e2eeManager?.setPairingSecret(secret);
+    setTimeout(() => this.e2eeManager?.setPairingSecret(null), PAIRING_TTL_MS).unref();
     this.server?.setPairingCode(code);
   }
 

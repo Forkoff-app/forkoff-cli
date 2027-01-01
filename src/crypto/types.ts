@@ -50,6 +50,7 @@ export interface KeyExchangeInit {
   ephemeralPublicKey: string; // Base64-encoded X25519 public key
   identityPublicKey?: string; // Base64-encoded Ed25519 public key for TOFU verification
   signature?: string;         // Base64-encoded Ed25519 signature over exchange payload
+  pairingProof?: string;
 }
 
 /** Key exchange acknowledgment (recipient → sender via server) */
@@ -59,6 +60,7 @@ export interface KeyExchangeAck {
   ephemeralPublicKey: string;  // Base64-encoded X25519 public key
   identityPublicKey?: string; // Base64-encoded Ed25519 public key for TOFU verification
   signature?: string;         // Base64-encoded Ed25519 signature over exchange payload
+  pairingProof?: string;
 }
 
 /** E2EE session status */

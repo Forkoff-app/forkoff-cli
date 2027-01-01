@@ -6,7 +6,7 @@
  * Security features:
  * - X25519 ECDH key exchange for shared secret derivation
  * - Ed25519 identity signatures on ephemeral keys (MITM protection)
- * - TOFU (Trust On First Use) for peer identity verification
+ * - Peers are trusted only after proving they know the pairing secret; their key is then pinned
  * - XSalsa20-Poly1305 authenticated encryption
  * - Per-peer monotonic message counters (replay protection)
  */
@@ -15,6 +15,7 @@ import { encodeBase64, decodeBase64, decodeUTF8 } from 'tweetnacl-util';
 import { generateKeyPair } from './keyGeneration';
 import { computeSharedKey, deriveSessionKeys } from './keyExchange';
 import { encrypt, decrypt } from './encryption';
+import { pairingProof, sameProof } from './pairing';
 import {
   storePrivateKey,
   getPrivateKey,
@@ -58,6 +59,7 @@ export class E2EEManager {
   private keyPair: E2EEKeyPair | null = null;
   private signingKeyPair: SigningKeyPair | null = null;
   private initialized = false;
+  private pairingSecret: string | null = null;
 
   // In-memory active sessions (parallel to keyStorage for fast access)
   private sessions = new Map<string, ActiveSession>();
@@ -116,6 +118,15 @@ export class E2EEManager {
     this.initialized = true;
   }
 
+  setPairingSecret(secret: string | null): void {
+    this.pairingSecret = secret;
+  }
+
+  private prove(recipientId: string, ephemeralKey: string): { pairingProof?: string } {
+    if (!this.pairingSecret || !this.signingKeyPair) return {};
+    return { pairingProof: pairingProof(this.pairingSecret, this.deviceId, recipientId, this.signingKeyPair.publicKey, ephemeralKey) };
+  }
+
   /** Get the public key (for uploading to server) */
   getPublicKey(): string | null {
     return this.keyPair?.publicKey ?? null;
@@ -167,8 +178,7 @@ export class E2EEManager {
 
   /**
    * Verify a peer's signature on a key exchange payload.
-   * Returns true if signature is valid OR if peer has no identity key (unsigned exchange accepted with warning).
-   * Throws if the peer's identity key doesn't match TOFU record (potential MITM).
+   * Throws unless the peer's identity key is already pinned or the peer proves it knows the pairing secret.
    */
   private verifyPeerSignature(
     peerId: string,
@@ -177,7 +187,8 @@ export class E2EEManager {
     ephemeralPublicKey: string,
     prefix: string,
     recipientDeviceId?: string,
-  ): void {
+    proof?: string,
+  ): boolean {
     if (!identityPublicKey || !signature) {
       throw new Error(
         `E2EE: Peer ${peerId} sent UNSIGNED key exchange. ` +
@@ -185,9 +196,13 @@ export class E2EEManager {
       );
     }
 
-    // TOFU: check if we already trust a different key for this peer
     const trusted = getTrustedPeerKey(peerId);
-    if (trusted && trusted !== identityPublicKey) {
+    const proven = !!this.pairingSecret
+      && sameProof(pairingProof(this.pairingSecret, peerId, this.deviceId, identityPublicKey, ephemeralPublicKey), proof);
+    if (!trusted && !proven) {
+      throw new Error(`E2EE: Device ${peerId.substring(0, 8)}... is not paired. Run "forkoff pair" and scan the code with the latest app.`);
+    }
+    if (trusted && trusted !== identityPublicKey && !proven) {
       throw new Error(
         `E2EE: IDENTITY KEY MISMATCH for device ${peerId}! ` +
         `Expected ${trusted.substring(0, 8)}... but got ${identityPublicKey.substring(0, 8)}... ` +
@@ -211,10 +226,10 @@ export class E2EEManager {
       );
     }
 
-    // TOFU: trust this key if it's new
-    if (!trusted) {
+    if (trusted !== identityPublicKey) {
       trustPeerKey(peerId, identityPublicKey);
     }
+    return proven;
   }
 
   /**
@@ -253,22 +268,25 @@ export class E2EEManager {
       ephemeralPublicKey: ephemeral.publicKey,
       identityPublicKey: this.signingKeyPair?.publicKey,
       signature,
+      ...this.prove(targetDeviceId, ephemeral.publicKey),
     };
   }
 
   /**
    * Handle an incoming key exchange init from a remote device.
-   * Verifies the peer's identity signature (TOFU), computes shared key,
+   * Verifies the peer's identity, computes shared key,
    * and returns a signed ack.
    */
   handleKeyExchangeInit(init: KeyExchangeInit): KeyExchangeAck {
-    // Verify peer's signature (TOFU)
+    // Verify peer's identity
     this.verifyPeerSignature(
       init.senderDeviceId,
       init.identityPublicKey,
       init.signature,
       init.ephemeralPublicKey,
       'KEY_EXCHANGE_INIT',
+      undefined,
+      init.pairingProof,
     );
 
     const ephemeral = generateKeyPair();
@@ -313,12 +331,13 @@ export class E2EEManager {
       ephemeralPublicKey: ephemeral.publicKey,
       identityPublicKey: this.signingKeyPair?.publicKey,
       signature,
+      ...this.prove(init.senderDeviceId, ephemeral.publicKey),
     };
   }
 
   /**
    * Handle an incoming key exchange ack from a remote device.
-   * Verifies the peer's identity signature (TOFU) and completes the key exchange.
+   * Verifies the peer's identity and completes the key exchange.
    */
   handleKeyExchangeAck(ack: KeyExchangeAck): void {
     const peerId = ack.senderDeviceId;
@@ -338,15 +357,17 @@ export class E2EEManager {
     }
     const pending = pendingEntry.keyPair;
 
-    // Verify peer's signature (TOFU)
-    this.verifyPeerSignature(
+    // Verify peer's identity
+    const proven = this.verifyPeerSignature(
       peerId,
       ack.identityPublicKey,
       ack.signature,
       ack.ephemeralPublicKey,
       'KEY_EXCHANGE_ACK',
       ack.recipientDeviceId,
+      ack.pairingProof,
     );
+    if (proven) this.pairingSecret = null;
 
     const rawSharedKey = computeSharedKey(pending.privateKey, ack.ephemeralPublicKey);
 
@@ -524,10 +545,5 @@ export class E2EEManager {
     this.sessions.delete(targetDeviceId);
     this.pendingExchanges.delete(targetDeviceId);
     deletePersistedSession(this.deviceId, targetDeviceId);
-  }
-
-  /** Light trust reset — only clears TOFU key, preserves pending exchanges in-flight */
-  clearTrustOnly(targetDeviceId: string): void {
-    removeTrustedPeerKey(targetDeviceId);
   }
 }

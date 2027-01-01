@@ -5,6 +5,7 @@ import chalk from 'chalk';
 import qrcode from 'qrcode-terminal';
 import * as crypto from 'crypto';
 import { config } from './config';
+import { createPairingSecret } from './crypto/pairing';
 import { wsClient } from './websocket';
 import { terminalManager } from './terminal';
 import { approvalManager } from './approval';
@@ -126,6 +127,8 @@ program
       // Generate random 8-char pairing code
       const pairingCode = crypto.randomBytes(4).toString('hex').toUpperCase().slice(0, 8);
       config.pairingCode = pairingCode;
+      const secret = createPairingSecret();
+      const typedCode = [pairingCode, ...secret.match(/.{4}/g)!].join('-');
 
       if (isLocal) {
         // Local mode: start embedded relay server (existing behavior)
@@ -133,7 +136,7 @@ program
         await wsClient.startServer(config.relayPort);
 
         // Set pairing code on server for in-process validation
-        wsClient.setPairingCode(pairingCode);
+        wsClient.setPairingCode(pairingCode, secret);
 
         const localIp = getLocalIp();
         const relayUrl = `ws://${localIp}:${config.relayPort}`;
@@ -141,14 +144,14 @@ program
         spinner.succeed(`Local relay server started on ${relayUrl}\n`);
 
         // QR includes relay URL for local mode
-        const pairingUrl = `forkoff://pair/${pairingCode}?relay=${encodeURIComponent(relayUrl)}`;
+        const pairingUrl = `forkoff://pair/${pairingCode}?secret=${secret}&relay=${encodeURIComponent(relayUrl)}`;
         console.log(chalk.bold('Scan this QR code with the ForkOff mobile app:\n'));
         qrcode.generate(pairingUrl, { small: true }, (code) => {
           console.log(code);
         });
 
         console.log(chalk.bold('\nOr enter this code manually:\n'));
-        console.log(chalk.bgBlue.white.bold(`  ${pairingCode}  `));
+        console.log(chalk.bgBlue.white.bold(`  ${typedCode}  `));
         console.log();
         console.log(chalk.dim(`Relay: ${relayUrl}`));
       } else {
@@ -157,19 +160,19 @@ program
         await wsClient.connectToRelay(config.wsUrl);
 
         // Register pairing code with the relay
-        wsClient.setPairingCode(pairingCode);
+        wsClient.setPairingCode(pairingCode, secret);
 
         spinner.succeed(`Connected to cloud relay\n`);
 
         // QR without relay URL — mobile uses its default cloud connection
-        const pairingUrl = `forkoff://pair/${pairingCode}`;
+        const pairingUrl = `forkoff://pair/${pairingCode}?secret=${secret}`;
         console.log(chalk.bold('Scan this QR code with the ForkOff mobile app:\n'));
         qrcode.generate(pairingUrl, { small: true }, (code) => {
           console.log(code);
         });
 
         console.log(chalk.bold('\nOr enter this code manually:\n'));
-        console.log(chalk.bgBlue.white.bold(`  ${pairingCode}  `));
+        console.log(chalk.bgBlue.white.bold(`  ${typedCode}  `));
         console.log();
         console.log(chalk.dim(`Cloud relay: ${config.wsUrl}`));
       }

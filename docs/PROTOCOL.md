@@ -4,6 +4,24 @@ Everything here travels inside `encrypted_message` as `{ "_event": name, "_data"
 
 `sessionKey` is the ID the phone opened the session with. `claudeSessionId` is Claude's own ID. Terminal and background sessions use Claude's ID for both.
 
+## Pairing
+
+The QR code holds `forkoff://pair/<code>?secret=<secret>`, plus `&relay=<url>` in local mode. The code for typing is `<code>-<secret>`, with the secret in groups of four, for example `A1B2C3D4-ABCD-EFGH-IJKL-MNOP`. Remove the dashes from the secret and use upper case.
+
+The phone sends only the 8-character code in `pair_device`. **The secret must never leave the phone.** The relay could read messages if it knew it.
+
+`encrypted_key_exchange_init` and `encrypted_key_exchange_ack` carry `pairingProof` while pairing:
+
+```
+base64(HMAC-SHA256(secret, JSON.stringify(["forkoff-pair-v1", senderDeviceId, recipientDeviceId, identityPublicKey, ephemeralPublicKey])))
+```
+
+All values belong to the sender, except `recipientDeviceId`. The HMAC key is the secret as UTF-8 text.
+
+Example: secret `ABCDEFGHIJKLMNOP` with `computer`, `phone`, `identity`, `ephemeral` gives `EMKZ47ChoAvi83PtnDSGsMfnXsQDpUZ7AOREmBw2Mwg=`.
+
+Each side accepts the other only if its identity key is already saved, or the proof is valid. A valid proof saves the key and replaces an older one. Otherwise the exchange is refused. The phone keeps the secret until it pairs again, because its first reply can get lost.
+
 ## Phone to CLI
 
 | Event | Payload |

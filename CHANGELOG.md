@@ -33,7 +33,7 @@ Each release is tagged `v<version>` in git and published to npm.
 - Local mode (`--local`) now requires the pairing code. Before, anyone on the same network could connect and run commands. Phones paired locally with 1.x must pair again.
 - Commands are accepted only when encrypted.
 - Five wrong pairing codes disable the code.
-- A relay can no longer reset a phone's saved key, except while you are pairing.
+- Pairing codes now include a secret the relay never sees. Phone and computer use it to prove who they are, so a dishonest relay cannot pose as either. Pairing needs the 2.0 app and relay; phones that are already paired keep working.
 - Malformed messages no longer crash the CLI.
 - Updated dependencies with known vulnerabilities.
 - Shell auto-approve patterns no longer match chained commands such as `npm test && rm -rf ~`.

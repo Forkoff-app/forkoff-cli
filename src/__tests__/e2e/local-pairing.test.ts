@@ -49,7 +49,7 @@ jest.setTimeout(60_000);
   it('stops accepting the code after five wrong guesses', async () => {
     const guesser = await connect('guessing-phone');
     for (let guess = 0; guess < 5; guess++) guesser.sendRaw('pair_device', { pairingCode: `WRONG${guess}` });
-    guesser.sendRaw('pair_device', { pairingCode: cli.pairingCode });
+    guesser.sendRaw('pair_device', { pairingCode: cli.pairingCode.split('-')[0] });
     await settle();
     expect(guesser.received.map(({ event }) => event)).toEqual(Array(6).fill('plaintext:pair_device_reject'));
   });

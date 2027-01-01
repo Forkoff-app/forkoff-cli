@@ -52,7 +52,9 @@ export class Phone {
     else await secured;
   }
 
-  async pair(pairingCode: string): Promise<void> {
+  async pair(typedCode: string): Promise<void> {
+    const [pairingCode, ...secret] = typedCode.split('-');
+    this.crypto.setPairingSecret(secret.join(''));
     const acknowledged = new Promise<any>((resolve) => this.socket!.once('pair_device_ack', resolve));
     this.socket!.emit('pair_device', { pairingCode, mobileDeviceId: this.id });
     const { deviceId, mobileRelayToken } = await acknowledged;

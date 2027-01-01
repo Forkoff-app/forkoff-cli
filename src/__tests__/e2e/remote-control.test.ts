@@ -76,9 +76,11 @@ describe(`phone to Claude, ${LIVE ? 'live' : 'scripted'}`, () => {
   const file = (name: string) => path.join(cli.project, name);
 
   beforeAll(async () => {
-    await cli.start({ ANTHROPIC_E2E_MARKER: '1', AWS_E2E_MARKER: '1', E2E_SECRET: '1' }, undefined, [`e2e-phone-${process.pid}`]);
+    await cli.start({ ANTHROPIC_E2E_MARKER: '1', AWS_E2E_MARKER: '1', E2E_SECRET: '1' });
     phone = await Phone.create(`e2e-phone-${process.pid}`, cli.url, cli.deviceId);
-    await phone.connect();
+    await phone.connect({ secured: false });
+    await phone.pair(cli.pairingCode);
+    await cli.online();
   });
 
   afterAll(async () => {
@@ -255,6 +257,6 @@ describe(`phone to Claude, ${LIVE ? 'live' : 'scripted'}`, () => {
 
   it('never sends session content in plaintext', () => {
     const plaintext = phone.received.filter(({ event }) => event.startsWith('plaintext:')).map(({ event }) => event);
-    expect(new Set(plaintext)).toEqual(new Set(['plaintext:device_status']));
+    expect(new Set(plaintext)).toEqual(new Set(['plaintext:device_status', 'plaintext:pair_device_ack']));
   });
 });

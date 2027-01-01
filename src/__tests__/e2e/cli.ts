@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as net from 'net';
 import * as os from 'os';
 import * as path from 'path';
+import { killTree } from '../../claude/kill-tree';
 import { installClaude, LIVE, liveTranscripts } from './claude-shim';
 
 const ROOT = path.resolve(__dirname, '../../..');
@@ -15,7 +16,7 @@ export class CliUnderTest {
   output = '';
   private proc: ChildProcess | null = null;
 
-  async start(extraEnv: NodeJS.ProcessEnv = {}, relayUrl?: string, pairedPhones?: string[]): Promise<void> {
+  async start(extraEnv: NodeJS.ProcessEnv = {}, relayUrl?: string): Promise<void> {
     const port = await freePort();
     this.url = relayUrl ?? `http://127.0.0.1:${port}`;
     const appData = path.join(this.home, 'AppData');
@@ -26,7 +27,7 @@ export class CliUnderTest {
     fs.writeFileSync(path.join(configDir, 'config.json'), JSON.stringify({
       deviceId: this.deviceId,
       startupEnabled: false,
-      ...(relayUrl ? { relayMode: 'cloud', wsUrl: relayUrl } : { relayMode: 'local', relayPort: port, ...(pairedPhones && { pairedPhones, pairedAt: new Date().toISOString() }) }),
+      ...(relayUrl ? { relayMode: 'cloud', wsUrl: relayUrl } : { relayMode: 'local', relayPort: port }),
     }));
 
     const bin = installClaude(path.join(this.home, 'bin'));
@@ -35,7 +36,7 @@ export class CliUnderTest {
     this.proc = spawn(process.execPath, [
       '-r', 'ts-node/register/transpile-only',
       '-r', path.join(__dirname, 'keytar-stub.js'),
-      path.join(ROOT, 'src', 'index.ts'), ...(relayUrl ? ['pair'] : [pairedPhones ? 'connect' : 'pair', '--local']),
+      path.join(ROOT, 'src', 'index.ts'), 'pair', ...(relayUrl ? [] : ['--local']),
     ], {
       cwd: ROOT,
       env: { ...inherited, HOME: this.home, USERPROFILE: this.home, APPDATA: appData, [pathKey]: bin + path.delimiter + inherited[pathKey], ...extraEnv },
@@ -43,12 +44,11 @@ export class CliUnderTest {
     });
     this.proc.stdout!.on('data', (data) => { this.output += data; });
     this.proc.stderr!.on('data', (data) => { this.output += data; });
-    if (!pairedPhones) await this.until(() => this.output.includes('Waiting for mobile app'), 'a pairing code');
-    else await this.online();
+    await this.until(() => this.output.includes('Waiting for mobile app'), 'a pairing code');
   }
 
   get pairingCode(): string {
-    return this.output.match(/forkoff:\/\/pair\/([A-Z0-9]+)|^\s{2,}([A-F0-9]{8})\s{2}$/m)?.slice(1).find(Boolean) ?? '';
+    return this.output.match(/[A-F0-9]{8}(-[A-Z2-7]{4}){4}/)?.[0] ?? '';
   }
 
   online(): Promise<void> {
@@ -63,7 +63,7 @@ export class CliUnderTest {
   async stop(): Promise<void> {
     const proc = this.proc;
     if (proc && proc.exitCode === null) {
-      await new Promise((resolve) => { proc.once('close', resolve); proc.kill('SIGINT'); });
+      await new Promise((resolve) => { proc.once('close', resolve); process.platform === 'win32' ? killTree(proc) : proc.kill('SIGINT'); });
     }
     fs.rmSync(this.home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     if (LIVE) fs.rmSync(liveTranscripts(this.project), { recursive: true, force: true });

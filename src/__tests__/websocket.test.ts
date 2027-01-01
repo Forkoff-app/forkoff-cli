@@ -39,6 +39,7 @@ jest.mock('../config', () => ({
 jest.mock('../crypto/e2eeManager', () => ({
   E2EEManager: jest.fn(() => ({
     initialize: jest.fn().mockResolvedValue(undefined),
+    setPairingSecret: jest.fn(),
     listPersistedDevices: jest.fn().mockReturnValue([]),
     restorePersistedSession: jest.fn().mockResolvedValue(false),
     hasSessionKey: jest.fn().mockReturnValue(false),
@@ -83,7 +84,7 @@ describe('WebSocketClient - Embedded Server Mode', () => {
   describe('Pairing code', () => {
     it('should set pairing code on server', async () => {
       await wsClient.startServer(3000);
-      wsClient.setPairingCode('ABC12345');
+      wsClient.setPairingCode('ABC12345', 'SECRET');
       expect(mockServer.setPairingCode).toHaveBeenCalledWith('ABC12345');
     });
   });
