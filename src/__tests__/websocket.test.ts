@@ -107,13 +107,10 @@ describe('WebSocketClient - Embedded Server Mode', () => {
   });
 
   describe('Emit to mobile', () => {
-    it('should send non-sensitive events via emitToMobile', async () => {
+    it('should never send sensitive events in plaintext', async () => {
       await wsClient.startServer(3000);
       wsClient.sendToolStatusUpdate('claude_code', 'active');
-      expect(mockServer.emitToMobile).toHaveBeenCalledWith('tool_status_update', expect.objectContaining({
-        toolType: 'claude_code',
-        status: 'active',
-      }));
+      expect(mockServer.emitToMobile).not.toHaveBeenCalledWith('tool_status_update', expect.anything());
     });
 
     it('should send heartbeat to mobile', async () => {
