@@ -78,6 +78,7 @@ function acceptFromMobile(usageTracker: UsageTracker): void {
         directory: data.directory,
         unrestricted: !!data.dangerouslySkipPermissions,
       });
+      claudeManager.prepare(data.terminalSessionId);
       usageTracker.recordSessionStart();
       announceReady(data.terminalSessionId, session.directory);
     } catch (error) {
@@ -87,6 +88,7 @@ function acceptFromMobile(usageTracker: UsageTracker): void {
 
   wsClient.on('claude_resume_session', (data: any) => {
     const known = claudeSessionDetector.getSessions().find((session) => session.sessionKey === data.sessionKey);
+    const isNew = !known && !claudeManager.has(data.terminalSessionId);
     try {
       const session = claudeManager.open({
         id: data.terminalSessionId,
@@ -96,6 +98,7 @@ function acceptFromMobile(usageTracker: UsageTracker): void {
         worktree: !!data.worktree,
       });
       claudeManager.prepare(data.terminalSessionId);
+      if (isNew) usageTracker.recordSessionStart();
       announceReady(data.terminalSessionId, session.directory);
       resendPendingPrompts();
     } catch (error) {
@@ -115,6 +118,7 @@ function acceptFromMobile(usageTracker: UsageTracker): void {
           unrestricted: data.mode?.permissionMode === 'bypassPermissions',
           worktree: !!data.worktree,
         });
+        usageTracker.recordSessionStart();
         sendActive(id, data.directory);
       }
       void sendToSession(id, data.message, data.attachments);

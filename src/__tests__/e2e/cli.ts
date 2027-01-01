@@ -17,6 +17,7 @@ export class CliUnderTest {
   private proc: ChildProcess | null = null;
 
   async start(extraEnv: NodeJS.ProcessEnv = {}, relayUrl?: string): Promise<void> {
+    this.output = '';
     const port = await freePort();
     this.url = relayUrl ?? `http://127.0.0.1:${port}`;
     const appData = path.join(this.home, 'AppData');

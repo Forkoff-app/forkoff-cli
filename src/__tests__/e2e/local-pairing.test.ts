@@ -46,6 +46,22 @@ jest.setTimeout(60_000);
     await phone.connect();
   });
 
+  it('offers models and counts new sessions however they are started', async () => {
+    const phone = await connect('counting-phone');
+    await phone.pair(cli.pairingCode);
+    await cli.online();
+    for (const [event, id] of [['claude_start_session', 'started'], ['claude_resume_session', 'resumed'], ['claude_resume_session', 'resumed']]) {
+      const from = phone.received.length;
+      phone.send(event, { sessionKey: id, terminalSessionId: id, directory: cli.project });
+      await phone.waitFor('claude_session_event', (data) => data.sessionKey === id && data.event.type === 'ready', { from });
+      await phone.waitFor('claude_session_options', (data) => data.sessionKey === id && data.models.length > 0);
+    }
+    const from = phone.received.length;
+    phone.send('usage_stats_request', {});
+    const stats = await phone.waitFor('usage_stats_sync', () => true, { from });
+    expect(JSON.stringify(stats)).toMatch(/"totalSessionCount":2\b/);
+  });
+
   it('stops accepting the code after five wrong guesses', async () => {
     const guesser = await connect('guessing-phone');
     for (let guess = 0; guess < 5; guess++) guesser.sendRaw('pair_device', { pairingCode: `WRONG${guess}` });
